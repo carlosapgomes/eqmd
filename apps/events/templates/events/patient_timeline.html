@@ -625,7 +625,7 @@
                     {% endif %}
                     
                     <!-- Desktop Filter Trigger -->
-                    <button class="btn btn-outline-medical-primary d-none d-lg-inline-flex align-items-center"
+                    <button class="btn btn-medical-outline-primary d-none d-lg-inline-flex align-items-center"
                             type="button"
                             id="desktop-filter-trigger"
                             data-bs-toggle="offcanvas"
@@ -688,7 +688,7 @@
                         {% endif %}
                     </div>
                 </div>
-                <button class="btn btn-outline-medical-primary" type="button" style="padding: 0.25rem 0.5rem; font-size: 0.875rem;" 
+                <button class="btn btn-medical-outline-primary" type="button" style="padding: 0.25rem 0.5rem; font-size: 0.875rem;" 
                         data-bs-toggle="collapse" data-bs-target="#mobile-filters" 
                         aria-expanded="false" aria-controls="mobile-filters"
                         id="mobile-filter-toggle">
@@ -955,7 +955,7 @@
                                 Nenhum evento corresponde aos filtros selecionados.
                             </p>
                             <a href="{% url 'apps.patients:patient_events_timeline' patient.pk %}" 
-                               class="btn btn-outline-medical-primary">
+                               class="btn btn-medical-outline-primary">
                                 <i class="bi bi-arrow-counterclockwise me-2"></i>
                                 Limpar Filtros
                             </a>
