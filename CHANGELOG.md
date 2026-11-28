@@ -6,6 +6,48 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-28
+
+### Added — seções de notas na exportação do mapa de enfermaria
+
+- **Divisor de seções das notas de evolução** (change
+  `add-ward-map-note-sections`, slice 1; `efbb980`): novo serviço
+  puro `ward_map_note_sections.py` (sem Django, models ou I/O)
+  divide o markdown bruto de uma nota em seções de marcador —
+  `Lista de Problemas`, `Exames`, `Conduta` — e o texto residual,
+  usando a regra de casamento por prefixo de linha aprovada:
+  headings níveis 1–3 com até 3 espaços à esquerda, tolerando
+  qualificadores após o marcador (`### Conduta discutida com
+preceptoria:`), dois-pontos finais, caixa mista e níveis
+  legados `####`/`#####`; `###Marker` sem espaço (não-heading em
+  CommonMark) e linhas `###` indentadas ou dentro de fenced code
+  blocks nunca casam. Casamento estrito nas três strings exatas
+  — variantes de redação permanecem no residual (perda de
+  cobertura medida e aceita). Blocos `### Exames` repetidos
+  concatenam em ordem de documento; sem nenhum marcador, o
+  residual é igual à entrada byte-a-byte (CRLF e espaços
+  finais incluídos). Cobertura: +267 linhas de testes.
+
+- **Colunas de seção no workbook do mapa** (slice 2;
+  `d292265`): o conjunto de colunas do XLSX passa a `Leito`,
+  `Identificação`, `Médico/Interno`, `Lista de Problemas`,
+  `Evolução`, `Exames` e `Conduta`, nessa ordem, com larguras
+  fixas novas; `Evolução` carrega o texto residual (tudo que não
+  é seção de marcador). O restante da exportação permanece
+  inalterado: queries, gates de permissão, recusa 409, nome de
+  arquivo, títulos de aba, botão e segurança de texto de
+  célula. +128 linhas de testes de exportação com seções.
+
+### Docs — formalização retroativa da change anterior
+
+- **Change `exam-batch-per-exam-justification` arquivada**
+  (`2da6499`; já entregue em produção na v0.9.0): artefatos
+  OpenSpec versionados retroativamente (proposal, design,
+  slice, tasks e delta de spec) e spec `pdf-forms` atualizada,
+  formalizando o contrato da justificativa por exame que havia
+  sido aplicada como commit direto; pendência registrada no
+  evidence pack da v0.9.0 resolvida.
+
 ## [0.9.0] - 2026-11-20
 
 ### Added — justificativa individual por exame no lote
