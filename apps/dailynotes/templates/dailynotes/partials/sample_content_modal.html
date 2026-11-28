@@ -1,6 +1,6 @@
 <!-- Sample Content Modal -->
 <div class="modal fade" id="sampleContentModal" tabindex="-1" aria-labelledby="sampleContentModalLabel" aria-hidden="true">
-  <div class="modal-dialog modal-lg">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header">
         <h5 class="modal-title" id="sampleContentModalLabel">
@@ -11,62 +11,70 @@
       </div>
       <div class="modal-body">
         {% if sample_contents %}
-          <!-- Search box -->
-          <div class="mb-3">
-            <div class="input-group">
-              <span class="input-group-text">
-                <i class="bi bi-search"></i>
-              </span>
-              <input type="text" class="form-control" id="sampleContentSearch" placeholder="Pesquisar templates...">
-            </div>
+        <!-- Search box -->
+        <div class="mb-3">
+          <div class="input-group">
+            <span class="input-group-text">
+              <i class="bi bi-search"></i>
+            </span>
+            <input type="text" class="form-control" id="sampleContentSearch" placeholder="Pesquisar templates..." autocomplete="off">
           </div>
-          
-          <!-- Sample content list -->
-          <div class="row" id="sampleContentList">
-            {% for sample_content in sample_contents %}
-            <div class="col-12 mb-3 sample-content-item" data-title="{{ sample_content.title|lower }}" data-content="{{ sample_content.content|lower }}">
-              <div class="card h-100">
-                <div class="card-header bg-light d-flex justify-content-between align-items-center">
-                  <h6 class="card-title mb-0">
-                    <i class="bi bi-file-earmark me-1"></i>
-                    {{ sample_content.title }}
-                  </h6>
-                  <button type="button" 
-                          class="btn btn-sm btn-medical-primary insert-sample-content"
-                          data-content="{{ sample_content.content }}"
-                          data-title="{{ sample_content.title }}">
-                    <i class="bi bi-plus-circle me-1"></i>
-                    Inserir
-                  </button>
-                </div>
-                <div class="card-body">
-                  <div class="sample-content-preview">
-                    {{ sample_content.content|truncatewords:30|linebreaksbr }}
-                  </div>
-                  {% if sample_content.content|length > 150 %}
-                  <div class="mt-2">
-                    <button type="button" class="btn btn-sm btn-outline-secondary toggle-full-content">
-                      <i class="bi bi-chevron-down me-1"></i>
-                      Ver mais
-                    </button>
-                  </div>
-                  <div class="full-content d-none mt-2">
-                    <div class="border-top pt-2">
-                      {{ sample_content.content|linebreaksbr }}
-                    </div>
-                  </div>
-                  {% endif %}
-                </div>
+          <div class="form-text">
+            Clique em um título para ver o conteúdo. Apenas um modelo fica aberto por vez.
+          </div>
+        </div>
+
+        <!-- Collapsible template list: collapsed by default, one open at a time -->
+        <div class="accordion" id="sampleContentList">
+          {% for sample_content in sample_contents %}
+          <div class="accordion-item sample-content-item"
+               data-title="{{ sample_content.title|lower }}"
+               data-content="{{ sample_content.content|lower }}">
+            <h2 class="accordion-header d-flex" id="sampleContentHeading-{{ forloop.counter }}">
+              <button type="button"
+                      class="accordion-button collapsed"
+                      data-bs-toggle="collapse"
+                      data-bs-target="#sampleContentCollapse-{{ forloop.counter }}"
+                      aria-expanded="false"
+                      aria-controls="sampleContentCollapse-{{ forloop.counter }}">
+                <span class="sample-content-heading-text">
+                  <span class="d-block text-truncate">
+                    <i class="bi bi-file-earmark me-1"></i>{{ sample_content.title }}
+                  </span>
+                  <small class="text-body-secondary d-block text-truncate">{{ sample_content.content|truncatewords:10 }}</small>
+                </span>
+              </button>
+              <button type="button"
+                      class="btn btn-sm btn-medical-primary insert-sample-content my-2 me-3 align-self-center flex-shrink-0"
+                      data-content="{{ sample_content.content }}"
+                      data-title="{{ sample_content.title }}">
+                <i class="bi bi-plus-circle me-1"></i>
+                Inserir
+              </button>
+            </h2>
+            <div id="sampleContentCollapse-{{ forloop.counter }}"
+                 class="accordion-collapse collapse"
+                 aria-labelledby="sampleContentHeading-{{ forloop.counter }}"
+                 data-bs-parent="#sampleContentList">
+              <div class="accordion-body">
+                <!-- Markdown source shown verbatim: keep the blank lines visible, no truncation. -->
+                <pre class="sample-content-content mb-0">{{ sample_content.content }}</pre>
               </div>
             </div>
-            {% endfor %}
           </div>
+          {% endfor %}
+        </div>
+
+        <div class="text-center text-muted py-4 d-none" id="sampleContentNoResults">
+          <i class="bi bi-search display-6 mb-2"></i>
+          <p class="mb-0">Nenhum template encontrado para esta busca.</p>
+        </div>
         {% else %}
-          <div class="text-center text-muted py-4">
-            <i class="bi bi-file-earmark-x display-4 mb-3"></i>
-            <p class="mb-0">Nenhum template de evolução disponível.</p>
-            <small>Entre em contato com o administrador para adicionar templates.</small>
-          </div>
+        <div class="text-center text-muted py-4">
+          <i class="bi bi-file-earmark-x display-4 mb-3"></i>
+          <p class="mb-0">Nenhum template de evolução disponível.</p>
+          <small>Entre em contato com o administrador para adicionar templates.</small>
+        </div>
         {% endif %}
       </div>
       <div class="modal-footer">
@@ -80,101 +88,100 @@
 </div>
 
 <style>
-  .sample-content-item {
-    transition: opacity 0.3s ease;
+  /* The title/preview must be able to shrink so text-truncate can apply. */
+  #sampleContentList .accordion-button {
+    min-width: 0;
   }
-  
-  .sample-content-item.d-none {
-    opacity: 0;
-    transform: scale(0.95);
+
+  #sampleContentList .sample-content-heading-text {
+    flex: 1 1 auto;
+    min-width: 0;
   }
-  
-  .sample-content-preview {
-    max-height: 100px;
-    overflow: hidden;
-    font-size: 0.9em;
-    color: #6c757d;
-  }
-  
-  .card-header .btn {
-    transition: all 0.2s ease;
-  }
-  
-  .card-header .btn:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-  }
-  
-  .modal-lg {
-    max-width: 800px;
-  }
-  
-  @media (max-width: 768px) {
-    .modal-lg {
-      max-width: 95%;
-      margin: 1rem auto;
+
+  /* Open item: keep the header background uniform behind the "Inserir" button. */
+  @supports selector(:has(*)) {
+    #sampleContentList .accordion-item:has(.accordion-collapse.show) .accordion-header {
+      background-color: var(--bs-accordion-active-bg);
     }
+  }
+
+  /* Verbatim markdown: preserve line breaks and blank lines, wrap long lines. */
+  #sampleContentList .sample-content-content {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    background: #f8f9fa;
+    border: 1px solid #dee2e6;
+    border-radius: 0.375rem;
+    padding: 0.75rem;
+    max-height: 50vh;
+    overflow: auto;
   }
 </style>
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
-  // Search functionality
-  const searchInput = document.getElementById('sampleContentSearch');
-  const sampleItems = document.querySelectorAll('.sample-content-item');
-  
-  if (searchInput) {
-    searchInput.addEventListener('input', function() {
-      const searchTerm = this.value.toLowerCase().trim();
-      
-      sampleItems.forEach(function(item) {
-        const title = item.dataset.title || '';
-        const content = item.dataset.content || '';
-        const matches = title.includes(searchTerm) || content.includes(searchTerm);
-        
-        if (matches || searchTerm === '') {
-          item.classList.remove('d-none');
-        } else {
-          item.classList.add('d-none');
-        }
-      });
-    });
+  const modalElement = document.getElementById('sampleContentModal');
+  if (!modalElement) {
+    return;
   }
-  
-  // Toggle full content functionality
-  document.querySelectorAll('.toggle-full-content').forEach(function(button) {
-    button.addEventListener('click', function() {
-      const card = this.closest('.card-body');
-      const fullContent = card.querySelector('.full-content');
-      const icon = this.querySelector('i');
-      
-      if (fullContent.classList.contains('d-none')) {
-        fullContent.classList.remove('d-none');
-        this.innerHTML = '<i class="bi bi-chevron-up me-1"></i>Ver menos';
-      } else {
-        fullContent.classList.add('d-none');
-        this.innerHTML = '<i class="bi bi-chevron-down me-1"></i>Ver mais';
+
+  const searchInput = document.getElementById('sampleContentSearch');
+  const noResults = document.getElementById('sampleContentNoResults');
+  const items = modalElement.querySelectorAll('.sample-content-item');
+
+  // Search by title or content; hide non-matching items and show an empty state.
+  function applySearch() {
+    const term = (searchInput.value || '').toLowerCase().trim();
+    let visible = 0;
+
+    items.forEach(function(item) {
+      const title = item.dataset.title || '';
+      const content = item.dataset.content || '';
+      const matches = term === '' || title.includes(term) || content.includes(term);
+
+      item.classList.toggle('d-none', !matches);
+      if (matches) {
+        visible += 1;
       }
     });
-  });
-  
-  // Insert sample content functionality
-  document.querySelectorAll('.insert-sample-content').forEach(function(button) {
+
+    if (noResults) {
+      noResults.classList.toggle('d-none', visible > 0);
+    }
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener('input', applySearch);
+  }
+
+  // Insert sample content: delegates to insertSampleContent (defined in the
+  // form template), then closes the modal.
+  modalElement.querySelectorAll('.insert-sample-content').forEach(function(button) {
     button.addEventListener('click', function() {
-      const content = this.dataset.content;
-      const title = this.dataset.title;
-      
-      // Call the insert function (will be defined in the main template)
       if (typeof insertSampleContent === 'function') {
-        insertSampleContent(content, title);
+        insertSampleContent(this.dataset.content, this.dataset.title);
       }
-      
-      // Close the modal
-      const modal = bootstrap.Modal.getInstance(document.getElementById('sampleContentModal'));
+
+      const modal = bootstrap.Modal.getInstance(modalElement);
       if (modal) {
         modal.hide();
       }
     });
+  });
+
+  // Back to the compact state on the next open: collapse every item and
+  // clear the search.
+  modalElement.addEventListener('hidden.bs.modal', function() {
+    modalElement.querySelectorAll('.accordion-collapse.show').forEach(function(section) {
+      bootstrap.Collapse.getOrCreateInstance(section).hide();
+    });
+
+    if (searchInput) {
+      searchInput.value = '';
+      applySearch();
+    }
   });
 });
 </script>
