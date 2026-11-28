@@ -6,6 +6,59 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-28
+
+### Added — dica de uso da exportação do mapa
+
+- **Popover de ajuda ao lado da ação de exportação do mapa**
+  (`52022f3`; merge `2a16d98`): botão de popover ensina os
+  marcadores de seção das notas — `### Lista de problemas`,
+  `### Exames` e `### Conduta` viram colunas próprias — com as
+  quatro regras em que os times tropeçam (exatamente três `#` e
+  um espaço; complemento do título e dois-pontos opcionais;
+  blocos `Exames` repetidos somam; nota sem marcadores fica
+  íntegra em `Evolução`). O botão é `type=button` com
+  `data-bs-toggle`, de modo que o overlay de carregamento nunca
+  o mascara; renderiza ao lado do estado habilitado e
+  desabilitado da exportação e nunca no parcial tree-only.
+  `base.html` passa a inicializar popovers junto ao init de
+  tooltips existente (nenhum uso prévio de popover no projeto).
+  Teste de contrato importa os `MARKERS` do divisor e falha se o
+  texto da dica divergir do parser.
+
+### Fixed — legibilidade da dica e botões de template
+
+- **Legibilidade da dica de exportação** (`0ee04fa`; merge
+  `ac8d5c3`): os três marcadores passam a aparecer em linhas
+  monoespaçadas separadas dentro de um painel claro, com as
+  regras explicadas em bullets curtos; testes de regressão para
+  o layout dos marcadores e a lista de regras.
+
+- **Diálogo Templates do formulário de evolução utilizável**
+  (`fb3b9df`; merge `a2f0b59`): o botão `Templates` usava a
+  classe inexistente `btn-outline-medical-primary` e renderizava
+  como texto puro ao lado do rótulo do campo; passa a usar a
+  variante existente `btn-medical-primary`. O modal de conteúdo
+  de exemplo é reescrito como acordeão Bootstrap: recolhido por
+  padrão, um modelo aberto por vez, botão `Inserir` mantido no
+  cabeçalho; o markdown-fonte é exibido verbatim em `<pre>`, de
+  modo que quebras e linhas em branco ficam visíveis antes de
+  inserir (o preview anterior colapsava toda nova linha —
+  `truncatewords` antes de `linebreaksbr` — e escondia o
+  conteúdo completo de modelos com menos de 150 caracteres).
+  Testes de renderização do modal.
+
+- **Classe de botão médico-outline existente em todos os
+  templates** (`f8ac81d`): 37 botões em 23 templates referenciavam
+  `btn-outline-medical-primary`, classe definida em lugar
+  nenhum (o stylesheet define `btn-medical-outline-primary`),
+  caindo no `.btn` sem estilo do Bootstrap e renderizando como
+  texto puro. Token substituído em todos os templates afetados:
+  páginas de erro (403/404), páginas de conta (signup,
+  confirmação de e-mail, reset de senha), termos/sobre, timeline
+  do paciente e eventos recentes, formulários de evolução/H&P/
+  nota simples, formulários de mídia e views do mapa.
+
 ## [0.10.0] - 2026-11-28
 
 ### Added — seções de notas na exportação do mapa de enfermaria
