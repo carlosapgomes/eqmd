@@ -234,8 +234,22 @@
       data-bs-toggle="popover"
       data-bs-placement="bottom"
       data-bs-html="true"
-      data-bs-title="Seções da evolução no export xlsx"
-      data-bs-content="<strong>### Lista de problemas</strong>, <strong>### Exames</strong> e <strong>### Conduta</strong> viram colunas próprias. Exatamente três # e um espaço; pode completar o título depois do marcador (ex.: Exames complementares, dois-pontos opcional, maiúsculas indiferentes); vários blocos de Exames se somam; sem marcadores a nota inteira fica em Evolução."
+      data-bs-title="Seções da evolução no XLSX"
+      data-bs-content="
+        <p class='mb-2'>Na evolução, comece cada seção em uma nova linha:</p>
+        <div class='bg-light border rounded p-2 mb-2'>
+          <code class='d-block text-nowrap'>### Lista de problemas</code>
+          <code class='d-block text-nowrap'>### Exames</code>
+          <code class='d-block text-nowrap'>### Conduta</code>
+        </div>
+        <ul class='ps-3 mb-0'>
+          <li>Use <strong>3 # e um espaço</strong> antes do nome.</li>
+          <li>Dois-pontos (:) são opcionais; maiúsculas/minúsculas não importam.</li>
+          <li>Pode completar o título: Exames complementares.</li>
+          <li>Blocos repetidos são reunidos na mesma coluna.</li>
+          <li>O restante da nota fica em Evolução.</li>
+        </ul>
+      "
       aria-label="Ajuda: como marcar as seções da evolução"
     >
       <i class="bi bi-question-circle" aria-hidden="true"></i>

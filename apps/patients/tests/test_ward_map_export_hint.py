@@ -75,6 +75,32 @@ class WardMapExportHintTests(WardMapExportViewFixture):
             self.assertIn(marker, popover_text)
         self.assertEqual(popover_text.count("###"), len(MARKERS))
 
+    def test_the_markers_have_separate_code_lines(self) -> None:
+        button = self.hint_buttons(self.map_body())[0]
+        content = BeautifulSoup(str(button["data-bs-content"]), "html.parser")
+        markers = content.select("code.d-block")
+        self.assertEqual(
+            [marker.get_text(strip=True) for marker in markers],
+            ["### Lista de problemas", "### Exames", "### Conduta"],
+        )
+        self.assertTrue(all("text-nowrap" in marker["class"] for marker in markers))
+        self.assertEqual(len(content.select("div.bg-light code")), len(MARKERS))
+
+    def test_the_rules_are_short_list_items_after_the_markers(self) -> None:
+        button = self.hint_buttons(self.map_body())[0]
+        content = BeautifulSoup(str(button["data-bs-content"]), "html.parser")
+        self.assertEqual(
+            [item.get_text(" ", strip=True) for item in content.select("ul > li")],
+            [
+                "Use 3 # e um espaço antes do nome.",
+                "Dois-pontos (:) são opcionais; maiúsculas/minúsculas não importam.",
+                "Pode completar o título: Exames complementares.",
+                "Blocos repetidos são reunidos na mesma coluna.",
+                "O restante da nota fica em Evolução.",
+            ],
+        )
+        self.assertIsNotNone(content.select_one("div.bg-light + ul"))
+
     def test_the_hint_stays_out_of_the_tree_only_partial(self) -> None:
         source = template_source(TREE_ONLY_TEMPLATE)
         self.assertNotIn(HINT_MARKER, source)
