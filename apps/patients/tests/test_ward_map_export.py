@@ -76,7 +76,7 @@ def cell_text(sheet: Worksheet, row: int, column: int) -> str:
 
 
 def row_text(sheet: Worksheet, row: int) -> str:
-    return "\n".join(cell_text(sheet, row, column) for column in range(1, 6))
+    return "\n".join(cell_text(sheet, row, column) for column in range(1, 8))
 
 
 def create_ward(owner: Any, name: str, abbreviation: str) -> Ward:
@@ -166,17 +166,17 @@ class WardMapExportSheetContractTests(WardMapExportFixture):
         self.assertEqual(workbook["ALA"].max_row, 1)
 
     def test_header_columns_styling_widths_and_conduta(self) -> None:
-        patients = [self.make_inpatient("Maria"), self.make_inpatient("João")]
-        sheet = self.sheet_of(patients)
-        self.assertEqual(
-            tuple(cell_text(sheet, 1, column) for column in range(1, 6)),
-            ("Leito", "Identificação", "Médico/Interno", "Evolução", "Conduta"),
+        sheet = self.sheet_of(
+            [self.make_inpatient("Maria"), self.make_inpatient("João")]
         )
+        headers = tuple(cell_text(sheet, 1, column) for column in range(1, 8))
         self.assertEqual(
-            tuple(sheet.column_dimensions[letter].width for letter in "ABCDE"),
-            (12, 48, 32, 72, 45),
+            "|".join(headers),
+            "Leito|Identificação|Médico/Interno|Lista de Problemas|Evolução|Exames|Conduta",
         )
-        for column in range(1, 6):
+        widths = tuple(sheet.column_dimensions[letter].width for letter in "ABCDEFG")
+        self.assertEqual(widths, (12, 48, 32, 40, 56, 40, 40))
+        for column in range(1, 8):
             cell = sheet.cell(row=1, column=column)
             self.assertTrue(cell.font.bold)
             self.assertEqual(cell.font.color.rgb, "00FFFFFF")
@@ -184,7 +184,7 @@ class WardMapExportSheetContractTests(WardMapExportFixture):
             self.assertEqual(cell.alignment.horizontal, "center")
         self.assertEqual(sheet.max_row, 3)
         for row in range(2, sheet.max_row + 1):
-            self.assertIn(cell_text(sheet, row, 5), ("", None))
+            self.assertIn(cell_text(sheet, row, 7), ("", None))
 
     def test_titles_are_sanitized_capped_and_fall_back_to_ala(self) -> None:
         patient = self.make_inpatient("Maria")
@@ -296,7 +296,7 @@ class WardMapExportEvolutionTests(WardMapExportFixture):
 
     def evolution(self, patient: Patient) -> tuple[str, str]:
         sheet = self.sheet_of([patient])
-        return cell_text(sheet, 2, 3), cell_text(sheet, 2, 4)
+        return cell_text(sheet, 2, 3), cell_text(sheet, 2, 5)
 
     def test_most_recent_published_note_wins(self) -> None:
         patient = self.make_inpatient("Maria")
@@ -379,15 +379,15 @@ class WardMapExportLiteralTextTests(WardMapExportFixture):
         sheet = reopen(build([ward_info]))["ALA"]
         self.assertEqual(sheet.cell(row=2, column=1).value, "=1+1")
         self.assertEqual(sheet.cell(row=2, column=1).data_type, "s")
-        self.assertEqual(sheet.cell(row=2, column=4).value, "=SOMA(A1:A2)")
-        self.assertEqual(sheet.cell(row=2, column=4).data_type, "s")
+        self.assertEqual(sheet.cell(row=2, column=5).value, "=SOMA(A1:A2)")
+        self.assertEqual(sheet.cell(row=2, column=5).data_type, "s")
         self.assertIn("Nome: Maria Souza", cell_text(sheet, 2, 2))
 
     def test_xml_noncharacter_in_a_note_saves_and_reopens_cleaned(self) -> None:
         patient = self.make_inpatient("Maria")
         self.publish(patient, content="Evolução\ufffe com nonchar")
         sheet = reopen(build([cached_ward(self.ward, [patient])]))["ALA"]
-        self.assertEqual(cell_text(sheet, 2, 4), "Evolução com nonchar")
+        self.assertEqual(cell_text(sheet, 2, 5), "Evolução com nonchar")
 
     def test_control_character_in_the_ward_abbreviation_saves_cleaned(self) -> None:
         ward = self.make_ward("Ala Controle", "\x07UTI")
@@ -401,7 +401,7 @@ class WardMapExportLiteralTextTests(WardMapExportFixture):
             patient, content="y" * 40_000, when=timezone.now() + timedelta(hours=1)
         )
         sheet = reopen(build([cached_ward(self.ward, [patient])]))["ALA"]
-        self.assertEqual(len(cell_text(sheet, 2, 4)), 32_767)
+        self.assertEqual(len(cell_text(sheet, 2, 5)), 32_767)
 
 
 class WardMapExportFreshnessTests(WardMapExportFixture):

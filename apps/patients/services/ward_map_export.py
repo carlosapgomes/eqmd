@@ -34,6 +34,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from apps.dailynotes.models import DailyNote
 from apps.patients.models import Patient
+from apps.patients.services.ward_map_note_sections import split_note_sections
 
 if TYPE_CHECKING:
     from apps.accounts.models import EqmdCustomUser
@@ -42,10 +43,12 @@ COLUMN_HEADERS: tuple[str, ...] = (
     "Leito",
     "Identificação",
     "Médico/Interno",
+    "Lista de Problemas",
     "Evolução",
+    "Exames",
     "Conduta",
 )
-COLUMN_WIDTHS: tuple[int, ...] = (12, 48, 32, 72, 45)
+COLUMN_WIDTHS: tuple[int, ...] = (12, 48, 32, 40, 56, 40, 40)
 HEADER_ROW = 1
 FIRST_DATA_ROW = 2
 CELL_TEXT_LIMIT = 32_767
@@ -258,14 +261,17 @@ def _write_patient_row(
     *,
     today: date,
 ) -> None:
-    """Write the five cells of one patient row."""
+    """Write the seven cells of one patient row."""
     author, content = evolution or ("", "")
+    sections = split_note_sections(content)
     values = (
         patient_info.get("bed") or "",
         _identification_text(patient_info, identity_row, today=today),
         author,
-        content,
-        "",
+        sections.lista_de_problemas,
+        sections.evolucao,
+        sections.exames,
+        sections.conduta,
     )
     for column, value in enumerate(values, start=1):
         _write_text_cell(sheet, row_number, column, value)
