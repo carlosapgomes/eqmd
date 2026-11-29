@@ -86,6 +86,7 @@ INSTALLED_APPS = [
     "apps.accounts.apps.AccountsConfig",  # New accounts app
     "apps.patients",  # Patient management app
     "apps.events",  # Events management app
+    "apps.labresults.apps.LabresultsConfig",  # Laboratory results (read-only imports)
     "apps.dailynotes",  # Daily notes app
     "apps.simplenotes",  # Simple notes app
     "apps.consentforms",  # Consent forms app
@@ -556,3 +557,28 @@ DELEGATED_TOKEN_ALGORITHM = "HS256"  # HMAC-SHA256 for delegated tokens
 DELEGATED_TOKEN_ISSUER = os.getenv("OIDC_ISSUER", "eqmd")
 DELEGATED_TOKEN_AUDIENCE = "eqmd-api"
 DELEGATED_TOKEN_LIFETIME_SECONDS = 600  # 10 minutes max
+
+# =============================================================================
+# Laboratory Results Synchronization (hgproxy consumer, disabled by default)
+# =============================================================================
+LAB_RESULTS_SYNC_ENABLED = os.getenv("LAB_RESULTS_SYNC_ENABLED", "false").lower() in (
+    "true",
+    "1",
+    "yes",
+    "on",
+)
+HGPROXY_BASE_URL = os.getenv("HGPROXY_BASE_URL", "")
+HGPROXY_API_KEY = os.getenv("HGPROXY_API_KEY", "")
+HGPROXY_ALLOW_HTTP = os.getenv("HGPROXY_ALLOW_HTTP", "false").lower() in (
+    "true",
+    "1",
+    "yes",
+    "on",
+)
+LAB_RESULTS_HTTP_TIMEOUT_SECONDS = float(
+    os.getenv("LAB_RESULTS_HTTP_TIMEOUT_SECONDS", "10")
+)
+LAB_RESULTS_HTTP_ATTEMPTS = int(os.getenv("LAB_RESULTS_HTTP_ATTEMPTS", "3"))
+LAB_RESULTS_MAX_PAGES_PER_PATIENT = int(
+    os.getenv("LAB_RESULTS_MAX_PAGES_PER_PATIENT", "1000")
+)

@@ -1,0 +1,58 @@
+{% extends "events/partials/event_card_base.html" %}
+{% comment %}
+Laboratory release card (type 4 linked subclass) and neutral legacy fallback.
+Lab cards reuse the generic .copy-content-btn handler (no truncation);
+legacy type-4 events without the subclass render escaped, without links.
+{% endcomment %}
+
+{% block event_actions %}
+{% if event.is_laboratory_release %}
+<div class="btn-group btn-group-sm">
+    <a href="{{ event.get_absolute_url }}"
+       class="btn btn-outline-primary btn-sm"
+       aria-label="Visualizar resultados laboratoriais completos"
+       data-bs-toggle="tooltip" data-bs-placement="top" title="Ver detalhes">
+        <i class="bi bi-eye" aria-hidden="true"></i>
+        <span class="visually-hidden">Visualizar</span>
+    </a>
+    <button type="button"
+            class="btn btn-outline-secondary btn-sm copy-content-btn"
+            aria-label="Copiar resultados"
+            data-content="{{ event.lab_copy_text|escape }}"
+            data-bs-toggle="tooltip" data-bs-placement="top" title="Copiar resultados">
+        <i class="bi bi-clipboard me-1" aria-hidden="true"></i>Copiar resultados
+    </button>
+</div>
+{% endif %}
+{% endblock event_actions %}
+
+{% block event_content %}
+{% if event.is_laboratory_release %}
+<p class="mb-1">Importado automaticamente pelo sistema</p>
+<ul>
+    {% for item in event.lab_items %}
+    <li>{{ item.current_name }}: <span style="white-space: pre-wrap;">{{ item.current_value }}</span></li>
+    {% endfor %}
+</ul>
+{% if event.lab_release.last_content_update_at %}
+<p class="text-muted">Atualizado em {{ event.lab_release.last_content_update_at|date:"d/m/Y H:i" }}</p>
+{% endif %}
+{% else %}
+<p class="event-excerpt">{{ event.description }}</p>
+{% endif %}
+{% endblock event_content %}
+
+{% block event_metadata %}
+{% if event.is_laboratory_release %}
+<div class="d-flex flex-column">
+    <small class="text-muted">
+        <i class="bi bi-person me-1" aria-hidden="true"></i>
+        Criado por <span class="event-creator">Sistema — Laboratório</span>
+    </small>
+</div>
+{% else %}
+<div class="d-flex flex-column">
+    <small class="text-muted"><span class="event-creator">Registro laboratorial anterior</span></small>
+</div>
+{% endif %}
+{% endblock event_metadata %}

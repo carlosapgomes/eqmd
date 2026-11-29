@@ -1,0 +1,127 @@
+// Harness unit tests: preflight refuses non-exclusive DBs and divergence.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  assertExactDatabaseName,
+  buildManifest,
+  copySnapshot,
+  evaluateTeardown,
+  exclusiveDbName,
+  findManifestDivergence,
+  validateRunArgs,
+} from "./laboratory_browser/runtime.mjs";
+
+const RUN_ID = randomUUID();
+
+test("validateRunArgs accepts the initial scenario with ownership flag", () => {
+  const parsed = validateRunArgs([
+    "--scenario", "initial", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
+  ]);
+  assert.equal(parsed.runId, RUN_ID);
+  assert.equal(parsed.scenario, "initial");
+});
+
+test("validateRunArgs refuses missing ownership acceptance", () => {
+  assert.throws(() =>
+    validateRunArgs(["--scenario", "initial", "--run-id", RUN_ID])
+  );
+});
+
+test("validateRunArgs refuses non-UUID run ids and future scenarios", () => {
+  assert.throws(() =>
+    validateRunArgs(["--scenario", "initial", "--run-id", "abc", "--allow-owned-test-db", "1"])
+  );
+  assert.throws(() =>
+    validateRunArgs(["--scenario", "correction", "--run-id", RUN_ID, "--allow-owned-test-db", "1"])
+  );
+});
+
+test("exclusiveDbName derives a test-only database name", () => {
+  const name = exclusiveDbName(RUN_ID);
+  assert.equal(name, `test_lab_browser_${RUN_ID.replace(/-/g, "")}`);
+  assert.ok(name.startsWith("test_lab_browser_"));
+});
+
+test("copySnapshot refuses an existing destination without touching it", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "lab-harness-"));
+  const src = path.join(base, "src");
+  const dest = path.join(base, "dest");
+  fs.mkdirSync(src);
+  fs.writeFileSync(path.join(src, "a.py"), "a");
+  fs.mkdirSync(dest);
+  fs.writeFileSync(path.join(dest, "keep.txt"), "keep");
+  assert.throws(() => copySnapshot(src, dest), /already exists/);
+  assert.equal(fs.readFileSync(path.join(dest, "keep.txt"), "utf8"), "keep");
+});
+
+test("buildManifest excludes .git file, env, logs and credentials", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "lab-manifest-"));
+  fs.writeFileSync(path.join(base, ".git"), "gitdir: elsewhere");
+  fs.writeFileSync(path.join(base, ".env"), "SECRET=1");
+  fs.writeFileSync(path.join(base, "run.log"), "log");
+  fs.writeFileSync(path.join(base, "credentials.json"), "secret");
+  fs.writeFileSync(path.join(base, "code.py"), "code");
+  const manifest = buildManifest(base);
+  assert.deepEqual(Object.keys(manifest), ["code.py"]);
+});
+
+test("runtime and scenarios contain no destructive deletion or vacuous checks", () => {
+  const runtime = fs.readFileSync(
+    new URL("./laboratory_browser/runtime.mjs", import.meta.url), "utf8");
+  assert.ok(!runtime.includes("rm -rf"), "runtime must not use rm -rf");
+  assert.ok(!runtime.includes("rmSync"), "runtime must not use recursive rm");
+  const scenarios = fs.readFileSync(
+    new URL("./laboratory_browser/scenarios.mjs", import.meta.url), "utf8");
+  assert.ok(!scenarios.includes(">= 0"), "no vacuous script count check");
+  assert.ok(!scenarios.includes("|| bodyText.length"), "no vacuous toast check");
+  assert.ok(scenarios.includes("Falha ao copiar"), "real failure feedback text");
+  const fixture = fs.readFileSync(
+    new URL("../../apps/labresults/tests/browser_fixture.py", import.meta.url), "utf8");
+  assert.ok(!fixture.includes('"password":'), "fixture handshake must not carry a password");
+});
+
+test("copySnapshot refuses symlinks instead of silently omitting them", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "lab-symlink-"));
+  const src = path.join(base, "src");
+  const dest = path.join(base, "dest");
+  fs.mkdirSync(src);
+  fs.writeFileSync(path.join(src, "code.py"), "code");
+  fs.symlinkSync(path.join(src, "code.py"), path.join(src, "link.py"));
+  assert.throws(() => copySnapshot(src, dest), /symlink/i);
+});
+
+test("assertExactDatabaseName rejects prefix-only and divergent names", () => {
+  const expected = exclusiveDbName(RUN_ID);
+  assertExactDatabaseName(expected, RUN_ID);
+  assert.equal(assertExactDatabaseName(expected, RUN_ID), expected);
+  assert.throws(() => assertExactDatabaseName("test_lab_browser_prefix", RUN_ID), /exact/);
+  assert.throws(() => assertExactDatabaseName("eqmd_dev", RUN_ID), /exact/);
+});
+
+test("evaluateTeardown only passes with normal exit, flush proof and absent DB", () => {
+  const good = { scenarioPassed: true, fixtureExit: 0, timedOut: false, killed: false, logFlushed: true, dbAbsent: true };
+  assert.equal(evaluateTeardown(good).ok, true);
+  for (const bad of [
+    { ...good, fixtureExit: 1 },
+    { ...good, timedOut: true },
+    { ...good, killed: true },
+    { ...good, logFlushed: false },
+    { ...good, dbAbsent: false },
+    { ...good, scenarioPassed: false },
+  ]) {
+    assert.equal(evaluateTeardown(bad).ok, false, JSON.stringify(bad));
+  }
+});
+
+test("findManifestDivergence detects changed and missing files", () => {
+  const expected = { "a.py": "1", "b.py": "2", "c.py": "3" };
+  const actual = { "a.py": "1", "b.py": "changed" };
+  assert.deepEqual(findManifestDivergence(expected, actual), ["b.py", "c.py"]);
+  assert.deepEqual(findManifestDivergence(expected, expected), []);
+});
