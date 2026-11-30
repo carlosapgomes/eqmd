@@ -6,6 +6,63 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-30
+
+### Added — sincronização de resultados laboratoriais (hgproxy)
+
+- **App `labresults`: sincronização de resultados laboratoriais
+  do hgproxy para internados no EquipeMed** (change
+  `add-hgproxy-laboratory-sync`, slices S1–S4; `525e8aa`,
+  `9fe26e3`, `c3b9cb3`; docs/archive `2a951b0`, `d149a34`,
+  merge `430356e`):
+  - Evento especializado de resultado (reusa o tipo existente 4),
+    agrupando itens por paciente e instante exato de liberação:
+    card, detalhe, histórico de correções e botão de copiar o
+    conteúdo completo.
+  - Importações atribuídas à identidade técnica `Sistema —
+Laboratório` (sem login, profissão clínica ou privilégios
+    administrativos); resultados importados são somente leitura
+    nas interfaces humanas.
+  - Seleção exclusiva de pacientes ativos com status
+    `Internado` no EquipeMed, independentemente do censo e do
+    episódio interno do hgproxy.
+  - Bootstrap por contexto de internação/prontuário: a primeira
+    carga importa somente a liberação mais recente
+    estritamente posterior à admissão no EquipeMed (snapshot
+    vazio coberto somente até a admissão mantém a carga
+    pendente); catch-up incremental das novidades posteriores ao
+    corte, com paginação, retomada e deduplicação persistente
+    (`LaboratorySyncState`).
+  - Correção ou item adicional na mesma liberação atualiza o
+    mesmo card, preservando valores anteriores no detalhe
+    (`LaboratoryResultRevision`) e indicando atualização.
+  - Comando Django `sync_lab_results` para cadência ~3h, com
+    `--dry-run` (simulação sem escrita) e `--patient`, exclusão
+    mútua por advisory lock de sessão PostgreSQL e falhas
+    sanitizadas. **Cron entregue suspenso**: o example
+    `deploy/cron/laboratory-results.cron.example` mantém a linha
+    comentada (`# LAB_SYNC_JOB`) — instalação/ativação são
+    etapas manuais posteriores conforme
+    `docs/deployment/laboratory-sync.md`.
+  - Proteção operacional: o sync exige `LAB_RESULTS_SYNC_ENABLED`
+    (padrão `false`) e as variáveis privadas do hgproxy
+    (`HGPROXY_BASE_URL`, `HGPROXY_API_KEY`, `HGPROXY_ALLOW_HTTP`,
+    timeouts/tentativas/limites de página) definidas apenas no
+    env-file do container — nada roda até habilitar.
+  - **Duas migrações aditivas** (app novo, apenas tabelas novas):
+    `labresults/0001_initial` e `labresults/0002_laboratorysyncstate`
+    — models `LaboratoryIntegration`, `LaboratoryRelease`,
+    `LaboratoryResult`, `LaboratoryResultRevision`,
+    `LaboratorySyncState`.
+
+### Docs — deploy
+
+- `docs/deployment/laboratory-sync.md` — runbook operacional:
+  pré-requisitos (env privado, conectividade, origem única de
+  agendamento), validação com `--dry-run`, primeira execução
+  autorizada, ativação e rollback; sem SLA de completude
+  (coleta na origem ~4h + polling local ~3h).
+
 ## [0.11.0] - 2026-11-28
 
 ### Added — dica de uso da exportação do mapa
