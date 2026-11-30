@@ -10,7 +10,9 @@
     · Criado por <span>Sistema — Laboratório</span>
   </p>
   {% if release.last_content_update_at %}
-  <p class="text-muted">Atualizado em {{ release.last_content_update_at|date:"d/m/Y H:i" }}</p>
+  <p class="mb-2">
+    <span class="badge bg-info text-dark">Atualizado em {{ release.last_content_update_at|date:"d/m/Y H:i" }}</span>
+  </p>
   {% endif %}
   <h2 class="h6 mt-4">Resultados atuais</h2>
   <ul>
@@ -24,7 +26,9 @@
   <ul>
     {% for revision in result.revisions.all %}
     <li>
-      Revisão {{ revision.revision }}: {{ revision.name }}: <span style="white-space: pre-wrap;">{{ revision.value }}</span>
+      Revisão {{ revision.revision }}
+      {% if forloop.last %}<span class="badge bg-primary-subtle text-primary-emphasis">(atual)</span>{% else %}<span class="badge bg-secondary-subtle text-secondary-emphasis">(anterior)</span>{% endif %}:
+      {{ revision.name }}: <span style="white-space: pre-wrap;">{{ revision.value }}</span>
       · publicada em {% if revision.published_at %}{{ revision.published_at|date:"d/m/Y H:i" }}{% else %}não informada{% endif %}
       · importada em {{ revision.imported_at|date:"d/m/Y H:i" }}
       · por {{ revision.actor.get_full_name }}

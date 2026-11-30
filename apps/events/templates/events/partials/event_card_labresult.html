@@ -35,7 +35,9 @@ legacy type-4 events without the subclass render escaped, without links.
     {% endfor %}
 </ul>
 {% if event.lab_release.last_content_update_at %}
-<p class="text-muted">Atualizado em {{ event.lab_release.last_content_update_at|date:"d/m/Y H:i" }}</p>
+<p class="mb-2">
+    <span class="badge bg-info text-dark">Atualizado em {{ event.lab_release.last_content_update_at|date:"d/m/Y H:i" }}</span>
+</p>
 {% endif %}
 {% else %}
 <p class="event-excerpt">{{ event.description }}</p>

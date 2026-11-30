@@ -179,6 +179,7 @@ class HgproxyLaboratoryClient:
         *,
         record: str,
         released_from: datetime,
+        released_before: datetime | None = None,
         page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
         cursor: str | None = None,
     ) -> SnapshotPage:
@@ -186,12 +187,19 @@ class HgproxyLaboratoryClient:
         safe_record = _require_record(record)
         if released_from.tzinfo is None or released_from.utcoffset() is None:
             raise LabRequestContractError("naive_released_from")
+        if released_before is not None:
+            if released_before.tzinfo is None or released_before.utcoffset() is None:
+                raise LabRequestContractError("naive_released_before")
+            if released_from >= released_before:
+                raise LabRequestContractError("invalid_released_window")
         if not 1 <= page_size <= MAX_SNAPSHOT_PAGE_SIZE:
             raise LabRequestContractError("invalid_page_size")
         query: dict[str, str] = {
             "released_from": released_from.isoformat(),
             "page_size": str(page_size),
         }
+        if released_before is not None:
+            query["released_before"] = released_before.isoformat()
         if cursor is not None:
             query["cursor"] = cursor
         path = f"/api/v1/patients/{quote(safe_record, safe='')}/laboratory-results"
@@ -202,6 +210,7 @@ class HgproxyLaboratoryClient:
         *,
         record: str,
         released_from: datetime,
+        released_before: datetime | None = None,
         page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
     ) -> Iterator[SnapshotPage]:
         """Yield every snapshot page, failing on continuation loops or budget overflow."""
@@ -212,6 +221,7 @@ class HgproxyLaboratoryClient:
             page = self.fetch_laboratory_snapshot_page(
                 record=record,
                 released_from=released_from,
+                released_before=released_before,
                 page_size=page_size,
                 cursor=cursor,
             )

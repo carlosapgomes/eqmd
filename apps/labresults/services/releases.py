@@ -1,19 +1,24 @@
-"""Initial materialization of a synthetic laboratory release (S1, design D1).
-
-Only first materialization and identical redelivery are supported here;
-applying a different revision payload belongs to S3 and is rejected.
-"""
+"""Materialization and incremental revision application for releases (D1, D5, D7)."""
 
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from operator import attrgetter
+from typing import Any, cast
 
+from django.contrib.auth.base_user import AbstractBaseUser
 from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
+from apps.labresults.contracts import (
+    FeedChange,
+    LabRevisionConflictError,
+    PageApplyStats,
+    RemoteRevisionItem,
+)
 from apps.labresults.models import (
+    LaboratoryIntegration,
     LaboratoryRelease,
     LaboratoryReleaseEvent,
     LaboratoryResult,
@@ -21,6 +26,251 @@ from apps.labresults.models import (
 )
 from apps.labresults.services.actors import ensure_laboratory_integration
 from apps.patients.models import Patient
+
+
+def _invalidate_patient_timeline_caches(patient_pk: uuid.UUID) -> None:
+    cache.delete_many(
+        [
+            f"timeline_filters_{patient_pk}",
+            f"event_counts_{patient_pk}",
+            f"event_creators_{patient_pk}",
+            f"event_type_counts_{patient_pk}",
+        ]
+    )
+
+
+def _create_event_for_release(
+    release: LaboratoryRelease,
+    patient: Patient,
+    released_at: datetime,
+    actor: AbstractBaseUser,
+) -> LaboratoryReleaseEvent:
+    event = LaboratoryReleaseEvent(
+        release=release,
+        patient=patient,
+        event_datetime=released_at,
+        description="Resultados laboratoriais importados automaticamente",
+        created_by=actor,
+        updated_by=actor,
+        is_draft=False,
+    )
+    event._history_user = actor
+    event.save()
+    return event
+
+
+def _create_release_with_event(
+    integration: LaboratoryIntegration,
+    patient: Patient,
+    released_at: datetime,
+    actor: AbstractBaseUser,
+) -> LaboratoryRelease:
+    release = LaboratoryRelease.objects.create(
+        integration=integration, patient=patient, released_at=released_at
+    )
+    _create_event_for_release(release, patient, released_at, actor)
+    return release
+
+
+def _validate_immutable_association(
+    existing: LaboratoryResult, patient: Patient, released_at: datetime
+) -> None:
+    existing_release = cast(LaboratoryRelease, existing.release)
+    if (
+        attrgetter("patient_id")(existing_release) != patient.pk
+        or existing_release.released_at != released_at
+    ):
+        raise LabRevisionConflictError("immutable_association_conflict")
+
+
+def _apply_existing_result_revision(
+    existing: LaboratoryResult,
+    item: RemoteRevisionItem,
+    actor: AbstractBaseUser,
+) -> str:
+    revisions = list(
+        LaboratoryResultRevision.objects.filter(result=existing).order_by("revision")
+    )
+    same_rev = next((rev for rev in revisions if rev.revision == item.revision), None)
+    if same_rev is not None:
+        if (same_rev.name, same_rev.value, same_rev.published_at) != (
+            item.exam_name,
+            item.value_text,
+            item.published_at,
+        ):
+            raise LabRevisionConflictError("revision_payload_conflict")
+        return "unchanged"
+    max_revision = revisions[-1].revision if revisions else 0
+    LaboratoryResultRevision.objects.create(
+        result=existing,
+        revision=item.revision,
+        name=item.exam_name,
+        value=item.value_text,
+        published_at=item.published_at,
+        actor=actor,
+    )
+    if item.revision < max_revision:
+        return "unchanged"
+    content_changed = (
+        existing.current_name != item.exam_name
+        or existing.current_value != item.value_text
+    )
+    existing.current_name = item.exam_name
+    existing.current_value = item.value_text
+    existing.save(update_fields=["current_name", "current_value", "updated_at"])
+    return "updated" if content_changed else "unchanged"
+
+
+def _apply_item_to_release(
+    integration: LaboratoryIntegration,
+    patient: Patient,
+    release: LaboratoryRelease,
+    item: RemoteRevisionItem,
+    actor: AbstractBaseUser,
+) -> str:
+    existing = (
+        LaboratoryResult.objects.select_related("release")
+        .filter(integration=integration, external_result_id=item.id)
+        .first()
+    )
+    if existing is not None:
+        _validate_immutable_association(existing, patient, item.released_at)
+        return _apply_existing_result_revision(existing, item, actor)
+    result = LaboratoryResult.objects.create(
+        external_result_id=item.id,
+        integration=integration,
+        release=release,
+        current_name=item.exam_name,
+        current_value=item.value_text,
+    )
+    LaboratoryResultRevision.objects.create(
+        result=result,
+        revision=item.revision,
+        name=item.exam_name,
+        value=item.value_text,
+        published_at=item.published_at,
+        actor=actor,
+    )
+    return "created"
+
+
+def _touch_updated_release(
+    release: LaboratoryRelease, applied_at: datetime, actor: AbstractBaseUser
+) -> None:
+    release.last_content_update_at = applied_at
+    release.save(update_fields=["last_content_update_at", "updated_at"])
+    event = LaboratoryReleaseEvent.objects.get(release=release)
+    event.updated_by = actor
+    event._history_user = actor
+    event.save()
+
+
+def _ensure_release_for_created(
+    integration: LaboratoryIntegration,
+    patient: Patient,
+    released_at: datetime,
+    actor: AbstractBaseUser,
+    created_releases: set[int],
+) -> LaboratoryRelease:
+    existing = LaboratoryRelease.objects.filter(
+        integration=integration, patient=patient, released_at=released_at
+    ).first()
+    if existing is not None:
+        return existing
+    release = _create_release_with_event(integration, patient, released_at, actor)
+    created_releases.add(release.pk)
+    return release
+
+
+def _apply_single_feed_change(
+    *,
+    integration: LaboratoryIntegration,
+    patient: Patient,
+    admission_started_at: datetime,
+    change: FeedChange,
+    actor: AbstractBaseUser,
+    created_releases: set[int],
+    mutated_preexisting: dict[int, LaboratoryRelease],
+    counts: dict[str, int],
+) -> None:
+    item = change.result
+    existing = (
+        LaboratoryResult.objects.select_related("release")
+        .filter(integration=integration, external_result_id=item.id)
+        .first()
+    )
+    if existing is not None:
+        _validate_immutable_association(existing, patient, item.released_at)
+    if item.released_at <= admission_started_at:
+        return
+    release = LaboratoryRelease.objects.filter(
+        integration=integration, patient=patient, released_at=item.released_at
+    ).first()
+    if release is None:
+        if change.change_type == "updated":
+            return
+        release = _create_release_with_event(
+            integration, patient, item.released_at, actor
+        )
+        created_releases.add(release.pk)
+    outcome = _apply_item_to_release(integration, patient, release, item, actor)
+    counts[outcome] += 1
+    if outcome in ("created", "updated") and release.pk not in created_releases:
+        mutated_preexisting[release.pk] = release
+
+
+def apply_incremental_page_changes(
+    *,
+    integration: LaboratoryIntegration,
+    patient: Patient,
+    admission_started_at: datetime,
+    changes: Sequence[FeedChange],
+    enriched_groups: Mapping[datetime, Sequence[RemoteRevisionItem]] | None = None,
+    now: datetime | None = None,
+) -> PageApplyStats:
+    """Apply enriched groups and incremental feed changes within one transaction."""
+    actor = cast(AbstractBaseUser, integration.technical_user)
+    applied_at = now or timezone.now()
+    created_releases: set[int] = set()
+    mutated_preexisting: dict[int, LaboratoryRelease] = {}
+    counts = {"created": 0, "updated": 0, "unchanged": 0}
+
+    for released_at, items in sorted((enriched_groups or {}).items()):
+        if released_at <= admission_started_at:
+            continue
+        release = _ensure_release_for_created(
+            integration, patient, released_at, actor, created_releases
+        )
+        for item in items:
+            outcome = _apply_item_to_release(integration, patient, release, item, actor)
+            counts[outcome] += 1
+
+    for change in changes:
+        _apply_single_feed_change(
+            integration=integration,
+            patient=patient,
+            admission_started_at=admission_started_at,
+            change=change,
+            actor=actor,
+            created_releases=created_releases,
+            mutated_preexisting=mutated_preexisting,
+            counts=counts,
+        )
+
+    for release in mutated_preexisting.values():
+        _touch_updated_release(release, applied_at, actor)
+
+    if created_releases or mutated_preexisting:
+        patient_pk = patient.pk
+        transaction.on_commit(lambda: _invalidate_patient_timeline_caches(patient_pk))
+
+    return PageApplyStats(
+        created_items=counts["created"],
+        updated_items=counts["updated"],
+        unchanged_items=counts["unchanged"],
+        created_releases=len(created_releases),
+        updated_releases=len(mutated_preexisting),
+    )
 
 
 def _normalize_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -99,7 +349,7 @@ def materialize_release(
         raise ValueError("released_at must be timezone-aware")
     normalized = _normalize_items(items)
     integration = ensure_laboratory_integration()
-    actor = integration.technical_user
+    actor = cast(AbstractBaseUser, integration.technical_user)
 
     release, created = LaboratoryRelease.objects.get_or_create(
         integration=integration, patient=patient, released_at=released_at
@@ -112,17 +362,7 @@ def materialize_release(
             )
         return release
 
-    event = LaboratoryReleaseEvent(
-        release=release,
-        patient=patient,
-        event_datetime=released_at,
-        description="Resultados laboratoriais importados automaticamente",
-        created_by=actor,
-        updated_by=actor,
-        is_draft=False,
-    )
-    event._history_user = actor
-    event.save()
+    _create_event_for_release(release, patient, released_at, actor)
 
     for item in normalized:
         result = LaboratoryResult.objects.create(
@@ -143,14 +383,5 @@ def materialize_release(
     # Design D7: invalidate only this patient's timeline caches, and only
     # after a real creation commits (never on replay, no-op or rollback).
     patient_pk = patient.pk
-    transaction.on_commit(
-        lambda: cache.delete_many(
-            [
-                f"timeline_filters_{patient_pk}",
-                f"event_counts_{patient_pk}",
-                f"event_creators_{patient_pk}",
-                f"event_type_counts_{patient_pk}",
-            ]
-        )
-    )
+    transaction.on_commit(lambda: _invalidate_patient_timeline_caches(patient_pk))
     return release

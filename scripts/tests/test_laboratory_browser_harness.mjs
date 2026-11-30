@@ -16,6 +16,8 @@ import {
   findManifestDivergence,
   validateRunArgs,
 } from "./laboratory_browser/runtime.mjs";
+import { parseCliArgs } from "./laboratory_browser.mjs";
+import { buildExpectedCopyText } from "./laboratory_browser/scenarios.mjs";
 
 const RUN_ID = randomUUID();
 
@@ -124,4 +126,33 @@ test("findManifestDivergence detects changed and missing files", () => {
   const actual = { "a.py": "1", "b.py": "changed" };
   assert.deepEqual(findManifestDivergence(expected, actual), ["b.py", "c.py"]);
   assert.deepEqual(findManifestDivergence(expected, expected), []);
+});
+
+test("parseCliArgs accepts initial and correction scenarios while delegating runtime checks", () => {
+  const initial = parseCliArgs([
+    "--scenario", "initial", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
+  ]);
+  assert.deepEqual(initial, { runId: RUN_ID, scenario: "initial" });
+  const correction = parseCliArgs([
+    "--scenario", "correction", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
+  ]);
+  assert.deepEqual(correction, { runId: RUN_ID, scenario: "correction" });
+  assert.throws(() =>
+    parseCliArgs(["--scenario", "command", "--run-id", RUN_ID, "--allow-owned-test-db", "1"])
+  );
+  assert.throws(() =>
+    parseCliArgs(["--scenario", "correction", "--run-id", RUN_ID])
+  );
+});
+
+test("buildExpectedCopyText orders by name then external_result_id", () => {
+  const text = buildExpectedCopyText("29/11/2026 10:00", [
+    { external_result_id: "b", name: "Hb", value: "12" },
+    { external_result_id: "a", name: "Hb", value: "11" },
+    { external_result_id: "c", name: "Alfa", value: "1" },
+  ]);
+  assert.equal(
+    text,
+    "Resultados laboratoriais — 29/11/2026 10:00\nAlfa: 1\nHb: 11\nHb: 12"
+  );
 });

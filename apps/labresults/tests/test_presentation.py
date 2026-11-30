@@ -252,3 +252,36 @@ class TimelineAndDetailTests(TestCase):
             attach_lab_presentation(events)
         self.assertTrue(events[0].is_laboratory_release)
         self.assertIn("Item 0: valor-0", events[0].lab_copy_text)
+
+    def test_updated_release_badge_and_revision_labels_render_with_bounded_queries(
+        self,
+    ):
+        from apps.labresults.models import LaboratoryResult, LaboratoryResultRevision
+        from apps.labresults.services.actors import ensure_laboratory_integration
+
+        release = materialize_release(self.patient, RELEASED_AT, make_items(1))
+        result = LaboratoryResult.objects.get(release=release)
+        actor = ensure_laboratory_integration().technical_user
+        LaboratoryResultRevision.objects.create(
+            result=result,
+            revision=2,
+            name=result.current_name,
+            value="valor-corrigido",
+            actor=actor,
+        )
+        result.current_value = "valor-corrigido"
+        result.save(update_fields=["current_value", "updated_at"])
+        release.last_content_update_at = timezone.now()
+        release.save(update_fields=["last_content_update_at", "updated_at"])
+
+        timeline_html = self._timeline()
+        self.assertIn("Atualizado em", timeline_html)
+        self.assertIn("valor-corrigido", timeline_html)
+        detail_html = self.client.get(
+            reverse("labresults:release_detail", kwargs={"pk": release.event.pk})
+        ).content.decode()
+        self.assertIn("Atualizado em", detail_html)
+        self.assertIn("(anterior)", detail_html)
+        self.assertIn("(atual)", detail_html)
+        self.assertIn("valor-0", detail_html)
+        self.assertIn("valor-corrigido", detail_html)

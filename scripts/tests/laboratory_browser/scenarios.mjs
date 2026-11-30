@@ -1,4 +1,4 @@
-// S1 initial scenario only: real Chrome, real login, clipboard (verification.md).
+// S1 initial and S3 correction scenarios: real Chrome, login, clipboard (verification.md).
 import fs from "node:fs";
 import path from "node:path";
 
@@ -6,6 +6,52 @@ import { chromium } from "playwright-core";
 
 function assert(condition, message) {
   if (!condition) throw new Error(`assertion failed: ${message}`);
+}
+
+export function buildExpectedCopyText(headerLocal, items) {
+  const sorted = [...items].sort((a, b) =>
+    a.name === b.name
+      ? String(a.external_result_id).localeCompare(String(b.external_result_id))
+      : a.name.localeCompare(b.name)
+  );
+  return [
+    `Resultados laboratoriais — ${headerLocal}`,
+    ...sorted.map((item) => `${item.name}: ${item.value}`),
+  ].join("\n");
+}
+
+async function openAuthenticatedTimeline(browser, baseUrl, handshake, password, check) {
+  const origin = new URL(baseUrl).origin;
+  const context = await browser.newContext({
+    permissions: ["clipboard-read", "clipboard-write"],
+    origin,
+  });
+  const page = await context.newPage();
+
+  // Real login through the allauth form (no force_login). The app uses
+  // ACCOUNT_LOGIN_METHODS={"email"}, so the login field is the email.
+  await page.goto(`${baseUrl}/accounts/login/`, { waitUntil: "networkidle" });
+  const loginEmail = handshake.email || `${handshake.username}@example.com`;
+  const emailField = page.locator('input[name="email"]');
+  const loginField = page.locator('input[name="login"]');
+  if ((await emailField.count()) > 0) {
+    await emailField.fill(loginEmail);
+  } else {
+    await loginField.fill(loginEmail);
+  }
+  await page.fill('input[name="password"]', password);
+  await page.click('button[type="submit"], input[type="submit"]');
+  await page.waitForURL((url) => !url.pathname.includes("/accounts/login/"), {
+    timeout: 30000,
+  });
+  check("real login left the login page", !page.url().includes("/accounts/login/"));
+
+  await page.goto(handshake.timeline_url.replace(handshake.live_server_url, baseUrl), {
+    waitUntil: "networkidle",
+  });
+  const bodyText = await page.locator("body").innerText();
+  check("authenticated timeline reached after login", !bodyText.includes("Entrar"));
+  return { page, bodyText };
 }
 
 export async function runInitialScenario({ baseUrl, handshake, runRoot, password }) {
@@ -20,45 +66,15 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
     assertions.push(name);
   };
   try {
-    const origin = new URL(baseUrl).origin;
-    const context = await browser.newContext({
-      permissions: ["clipboard-read", "clipboard-write"],
-      origin,
-    });
-    const page = await context.newPage();
-
-    // Real login through the allauth form (no force_login). The app uses
-    // ACCOUNT_LOGIN_METHODS={"email"}, so the login field is the email.
-    await page.goto(`${baseUrl}/accounts/login/`, { waitUntil: "networkidle" });
-    const loginEmail = handshake.email || `${handshake.username}@example.com`;
-    const emailField = page.locator('input[name="email"]');
-    const loginField = page.locator('input[name="login"]');
-    if ((await emailField.count()) > 0) {
-      await emailField.fill(loginEmail);
-    } else {
-      await loginField.fill(loginEmail);
-    }
-    await page.fill('input[name="password"]', password);
-    await page.click('button[type="submit"], input[type="submit"]');
-    // Success = leaving the login page; the app redirects to its dashboard,
-    // not necessarily to patients/timeline.
-    await page.waitForURL((url) => !url.pathname.includes("/accounts/login/"), {
-      timeout: 30000,
-    });
-    check("real login left the login page", !page.url().includes("/accounts/login/"));
-
-    await page.goto(handshake.timeline_url.replace(handshake.live_server_url, baseUrl), {
-      waitUntil: "networkidle",
-    });
-    const bodyText = await page.locator("body").innerText();
-    check("authenticated timeline reached after login", !bodyText.includes("Entrar"));
+    const { page, bodyText } = await openAuthenticatedTimeline(
+      browser, baseUrl, handshake, password, check
+    );
     check("card shows technical attribution", bodyText.includes("Importado automaticamente pelo sistema"));
     check("card names technical identity", bodyText.includes("Sistema — Laboratório"));
     check("no human approval shown", !bodyText.includes("Aprovado por"));
     check("copy button offered", bodyText.includes("Copiar resultados"));
     check("hostile content rendered as text", bodyText.includes('<b>Item</b> & "x"'));
-    // Hostile markup must not have been parsed as an element: no <b> whose
-    // own text is exactly the hostile item name, and no script injected it.
+
     const hostileElement = await page.evaluate(() =>
       [...document.querySelectorAll("b")].some((el) => el.textContent.trim() === "Item")
     );
@@ -68,8 +84,6 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
     );
     check("hostile content not injected as script", !injectedScript);
 
-    // Exactly one structured laboratory card for this release, and no
-    // write actions inside that card (global page actions are separate).
     const labCard = page.locator(`article[aria-labelledby="event-${handshake.event_pk}-title"]`);
     check("exactly one structured lab card", (await labCard.count()) === 1);
     check("lab card has no edit action", (await labCard.locator(".bi-pencil").count()) === 0);
@@ -81,7 +95,6 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
     });
     check("multiline value visually preserved in card", !!multiline && /pre-wrap|pre-line/.test(multiline.style) && multiline.text.includes("primeira linha\nsegunda linha"));
 
-    // Synthetic legacy raw type-4 fallback next to the structured card.
     const legacyCard = page.locator(`article[aria-labelledby="event-${handshake.legacy_event_pk}-title"]`);
     check("legacy card rendered exactly once", (await legacyCard.count()) === 1);
     const legacyText = await legacyCard.innerText();
@@ -95,17 +108,9 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
     check("copy attribute present", typeof dataContent === "string" && dataContent.length > 4000);
     check("copy attribute holds full long value", dataContent.includes("z".repeat(4500)));
 
-    // Independent clipboard expectation: built here from the handshake
-    // items/header, never from the page's own data-content attribute.
-    const expectedItems = [...handshake.expected_items].sort((a, b) =>
-      a.name === b.name
-        ? String(a.external_result_id).localeCompare(String(b.external_result_id))
-        : a.name.localeCompare(b.name)
+    const expectedCopy = buildExpectedCopyText(
+      handshake.expected_header_local, handshake.expected_items
     );
-    const expectedCopy = [
-      `Resultados laboratoriais — ${handshake.expected_header_local}`,
-      ...expectedItems.map((item) => `${item.name}: ${item.value}`),
-    ].join("\n");
     await copyButton.click();
     await page.waitForTimeout(500);
     const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
@@ -114,7 +119,6 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
     const toast = await page.locator(".toast").first().innerText().catch(() => "");
     check("success feedback shown", toast.includes("copiado"));
 
-    // Clipboard failure path, simulated inside the isolated browser context.
     await page.evaluate(() => {
       Object.defineProperty(navigator, "clipboard", {
         value: { writeText: async () => { throw new Error("denied by test"); } },
@@ -126,7 +130,6 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
     const failureToast = await page.locator(".toast").last().innerText().catch(() => "");
     check("failure feedback shown", failureToast.includes("Falha ao copiar"));
 
-    // Detail page through the card link.
     await page.locator('a[href*="/labresults/release/"]').first().click();
     await page.waitForURL(/\/labresults\/release\//, { timeout: 30000 });
     const detailText = await page.locator("body").innerText();
@@ -136,6 +139,95 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
 
     await page.screenshot({ path: path.join(runRoot, "initial.png"), fullPage: true });
     return { assertions, screenshot: "initial.png" };
+  } finally {
+    await browser.close();
+  }
+}
+
+export async function runCorrectionScenario({
+  baseUrl,
+  handshake,
+  runRoot,
+  password,
+  triggerCorrection,
+}) {
+  const executablePath = process.env.CHROME_PATH || "/usr/bin/google-chrome";
+  const browser = await chromium.launch({
+    executablePath,
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  });
+  const assertions = [];
+  const check = (name, condition) => {
+    assert(condition, name);
+    assertions.push(name);
+  };
+  try {
+    const { page } = await openAuthenticatedTimeline(
+      browser, baseUrl, handshake, password, check
+    );
+    const cardSelector = `article[aria-labelledby="event-${handshake.event_pk}-title"]`;
+    const initialCard = page.locator(cardSelector);
+    check("initial single lab card present before correction", (await initialCard.count()) === 1);
+    const initialCardText = await initialCard.innerText();
+    check("initial value visible before correction", initialCardText.includes("valor <1>"));
+    check("no update badge before correction", !initialCardText.includes("Atualizado em"));
+
+    const correction = await triggerCorrection();
+    check("correction kept exact event pk", correction.event_pk === handshake.event_pk);
+    check(
+      "single card after correction and redelivery",
+      correction.event_count_after_correction === 1 &&
+        correction.event_count_after_redelivery === 1
+    );
+    check("redelivery reported noop", correction.replay_status === "noop");
+    check(
+      "redelivery kept identical update timestamp",
+      Boolean(correction.last_content_update_at_after_correction) &&
+        correction.last_content_update_at_after_correction ===
+          correction.last_content_update_at_after_redelivery
+    );
+
+    await page.reload({ waitUntil: "networkidle" });
+    const updatedCard = page.locator(cardSelector);
+    check("still exactly one lab card after reload", (await updatedCard.count()) === 1);
+    const updatedText = await updatedCard.innerText();
+    check("updated card shows revised value", updatedText.includes(correction.new_value));
+    check("updated card shows additional item", updatedText.includes("Sódio: 141"));
+    check("updated card hides superseded value", !updatedText.includes(correction.old_value));
+    check("updated card displays Atualizado em badge", updatedText.includes("Atualizado em"));
+
+    const copyButton = updatedCard.locator(".copy-content-btn").first();
+    await copyButton.click();
+    await page.waitForTimeout(500);
+    const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
+    const expectedCopy = buildExpectedCopyText(
+      correction.expected_header_local,
+      correction.expected_items_after_correction
+    );
+    check("clipboard matches full current items after correction", clipboardText === expectedCopy);
+    check("clipboard excludes historical old value", !clipboardText.includes(correction.old_value));
+
+    await updatedCard.locator('a[href*="/labresults/release/"]').first().click();
+    await page.waitForURL(/\/labresults\/release\//, { timeout: 30000 });
+    const detailText = await page.locator("body").innerText();
+    check("detail shows Atualizado em indicator", detailText.includes("Atualizado em"));
+    check("detail shows current revised value", detailText.includes(correction.new_value));
+    check("detail shows additional item", detailText.includes("Sódio: 141"));
+    check("detail preserves prior revision 1 value", detailText.includes("Revisão 1") && detailText.includes(correction.old_value));
+    check("detail shows revision 2 and technical author", detailText.includes("Revisão 2") && detailText.includes("Sistema — Laboratório"));
+    check("detail has no write forms", (await page.locator(".container form").count()) === 0);
+
+    await page.screenshot({ path: path.join(runRoot, "correction.png"), fullPage: true });
+    return {
+      assertions,
+      screenshot: "correction.png",
+      correction: {
+        event_pk: correction.event_pk,
+        last_content_update_at_after_correction: correction.last_content_update_at_after_correction,
+        last_content_update_at_after_redelivery: correction.last_content_update_at_after_redelivery,
+        replay_status: correction.replay_status,
+      },
+    };
   } finally {
     await browser.close();
   }

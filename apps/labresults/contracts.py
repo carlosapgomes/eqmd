@@ -69,6 +69,10 @@ class LabConcurrencyError(LabSyncError):
     """Optimistic generation mismatch on sync state during commit."""
 
 
+class LabRevisionConflictError(LabSyncError):
+    """Conflicting revision payload or immutable patient/release change."""
+
+
 @dataclass(frozen=True)
 class HgproxyClientConfig:
     """Validated hgproxy client settings; repr never discloses api_key."""
@@ -207,6 +211,32 @@ class BootstrapOutcome:
     release_id: int | None = None
     event_id: UUID | None = None
     imported_items: int = 0
+    reason_code: str | None = None
+
+
+@dataclass(frozen=True)
+class PageApplyStats:
+    """Counts of clinical mutations applied in one incremental feed page."""
+
+    created_items: int = 0
+    updated_items: int = 0
+    unchanged_items: int = 0
+    created_releases: int = 0
+    updated_releases: int = 0
+
+
+@dataclass(frozen=True)
+class IncrementalOutcome:
+    """Sanitized result of incremental feed sync for one inpatient context."""
+
+    status: str
+    patient_id: UUID
+    pages_processed: int = 0
+    created_items: int = 0
+    updated_items: int = 0
+    unchanged_items: int = 0
+    created_releases: int = 0
+    updated_releases: int = 0
     reason_code: str | None = None
 
 

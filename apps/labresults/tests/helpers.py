@@ -279,3 +279,73 @@ def snap_page(
         count=count,
         meta=meta,
     )
+
+
+def make_feed_change(
+    *,
+    record: str,
+    sequence: int,
+    change_type: str,
+    exam_name: str,
+    value_text: str,
+    released_at: datetime,
+    revision: int = 1,
+    result_id: uuid.UUID | None = None,
+    published_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Build a valid ChangeEvent JSON dict matching hgproxy OpenAPI."""
+    rid = result_id or uuid.uuid4()
+    pub = published_at or released_at
+    return {
+        "id": str(uuid.uuid4()),
+        "sequence": sequence,
+        "change_type": change_type,
+        "result_id": str(rid),
+        "revision": revision,
+        "published_at": pub.astimezone(UTC).isoformat(),
+        "result": make_revision_payload(
+            record=record,
+            exam_name=exam_name,
+            value_text=value_text,
+            released_at=released_at,
+            revision=revision,
+            result_id=rid,
+            published_at=pub,
+        ),
+    }
+
+
+def bootstrap_ready_context(
+    patient: Patient,
+    record: str,
+    boundary: datetime,
+    *,
+    items: list[dict[str, Any]] | None = None,
+    changes_cursor: str = "cur-0",
+) -> Any:
+    """Bootstrap a patient context to READY phase for S3 tests."""
+    from apps.labresults.contracts import HgproxyClientConfig
+    from apps.labresults.services.bootstrap import bootstrap_patient_context
+    from apps.labresults.services.client import HgproxyLaboratoryClient
+    from apps.labresults.services.selection import select_inpatient_contexts
+
+    cfg = HgproxyClientConfig(
+        base_url="https://hgproxy.internal",
+        api_key="test-key",
+        attempts=2,
+        max_pages_per_patient=50,
+    )
+    ctx = select_inpatient_contexts(patient_id=patient.pk).selected[0]
+    meta = make_meta_payload(
+        record=record,
+        data_state="available",
+        covered_from=boundary - timedelta(hours=1),
+        covered_before=boundary + timedelta(minutes=10),
+    )
+    snap = snap_page(record, items or [], changes_cursor=changes_cursor, meta=meta)
+    client = HgproxyLaboratoryClient(
+        cfg, transport=FakeHttpTransport(lambda *_: json_response(snap))
+    )
+    outcome = bootstrap_patient_context(client, ctx)
+    assert outcome.status in ("imported", "empty_ready"), outcome
+    return ctx
