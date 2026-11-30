@@ -86,6 +86,23 @@ def _traverse_snapshot(
     return last_page, accumulator.max_released_at, tuple(accumulator.items.values())
 
 
+def coverage_allows_empty_baseline(
+    page: SnapshotPage, admission_started_at: datetime
+) -> bool:
+    """Return True when snapshot coverage proves no results exist after B."""
+    return _coverage_allows_empty_baseline(page, admission_started_at)
+
+
+def traverse_bootstrap_snapshot(
+    client: HgproxyLaboratoryClient,
+    context: SelectedPatientContext,
+    *,
+    page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
+) -> tuple[SnapshotPage, datetime | None, tuple[RemoteRevisionItem, ...]]:
+    """Pure snapshot traversal selecting only the newest release > B."""
+    return _traverse_snapshot(client, context, page_size)
+
+
 def _apply_bootstrap_decision(
     *,
     context: SelectedPatientContext,

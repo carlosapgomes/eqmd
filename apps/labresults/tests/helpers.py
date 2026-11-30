@@ -349,3 +349,89 @@ def bootstrap_ready_context(
     outcome = bootstrap_patient_context(client, ctx)
     assert outcome.status in ("imported", "empty_ready"), outcome
     return ctx
+
+
+def fc(
+    rec: str,
+    seq: int,
+    typ: str,
+    name: str,
+    val: str,
+    at: datetime,
+    *,
+    rev: int = 1,
+    rid: uuid.UUID | None = None,
+    pub: datetime | None = None,
+) -> dict[str, Any]:
+    """Concise ChangeEvent builder for command tests."""
+    return make_feed_change(
+        record=rec,
+        sequence=seq,
+        change_type=typ,
+        exam_name=name,
+        value_text=val,
+        released_at=at,
+        revision=rev,
+        result_id=rid,
+        published_at=pub,
+    )
+
+
+def _build_command_browser_responder(
+    record: str,
+    released_at: datetime,
+    glicose_id: uuid.UUID,
+    potassio_id: uuid.UUID,
+    creatinina_id: uuid.UUID,
+    stage: dict[str, str],
+) -> Callable[[str, Mapping[str, str], float], HttpResponse]:
+    r0, r2 = released_at - timedelta(hours=4), released_at + timedelta(hours=2)
+    boot = snap_page(
+        record,
+        [
+            rev_item(record, "Ureia", "18-omitida", r0),
+            rev_item(record, "Glicose", "98", released_at, glicose_id),
+            rev_item(record, "Potássio", "4.1", released_at, potassio_id),
+        ],
+        changes_cursor="cur-cmd-b0",
+    )
+    enrich = snap_page(
+        record,
+        [rev_item(record, "Creatinina", "1.1", r2, creatinina_id)],
+        changes_cursor="cur-cmd-enrich",
+    )
+    inc1 = make_feed_payload(
+        record=record,
+        has_more=False,
+        next_cursor="cur-cmd-b1",
+        changes=[fc(record, 1, "created", "Creatinina", "1.1", r2, rid=creatinina_id)],
+    )
+    inc2 = make_feed_payload(
+        record=record,
+        has_more=False,
+        next_cursor="cur-cmd-b2",
+        changes=[
+            fc(
+                record,
+                2,
+                "updated",
+                "Glicose",
+                "112",
+                released_at,
+                rev=2,
+                rid=glicose_id,
+                pub=released_at + timedelta(minutes=25),
+            )
+        ],
+    )
+
+    def responder(
+        url: str, _headers: Mapping[str, str], _timeout: float
+    ) -> HttpResponse:
+        if stage["step"] == "boot":
+            return json_response(boot)
+        if stage["step"] == "new_release":
+            return json_response(enrich if "/laboratory-results" in url else inc1)
+        return json_response(inc2)
+
+    return responder

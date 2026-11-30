@@ -43,6 +43,23 @@ def _validate_linked_user(user) -> None:
         )
 
 
+def get_laboratory_integration() -> LaboratoryIntegration | None:
+    """Read-only lookup and validation of the technical identity, without writes."""
+    integration = (
+        LaboratoryIntegration.objects.select_related("technical_user")
+        .filter(key=INTEGRATION_KEY)
+        .first()
+    )
+    if integration is not None:
+        _validate_linked_user(integration.technical_user)
+        return integration
+    if User.objects.filter(username=TECHNICAL_USERNAME).exists():
+        raise TechnicalIdentityConflict(
+            "Reserved technical username belongs to an unlinked account"
+        )
+    return None
+
+
 @transaction.atomic
 def ensure_laboratory_integration() -> LaboratoryIntegration:
     """Idempotently provision/validate the technical identity and its link.

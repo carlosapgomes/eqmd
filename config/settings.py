@@ -487,6 +487,11 @@ LOGGING = {
             "level": "INFO",
             "propagate": False,
         },
+        "apps.labresults": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
     },
 }
 

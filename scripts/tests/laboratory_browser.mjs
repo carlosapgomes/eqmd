@@ -23,11 +23,12 @@ import {
   waitForHandshake,
 } from "./laboratory_browser/runtime.mjs";
 import {
+  runCommandScenario,
   runCorrectionScenario,
   runInitialScenario,
 } from "./laboratory_browser/scenarios.mjs";
 
-const SUPPORTED_SCENARIOS = new Set(["initial", "correction"]);
+const SUPPORTED_SCENARIOS = new Set(["initial", "correction", "command"]);
 
 export function parseCliArgs(argv) {
   let scenario = "";
@@ -49,13 +50,18 @@ export function parseCliArgs(argv) {
   return { runId, scenario };
 }
 
-async function applyCorrectionInContainer(containerRoot, timeoutMs = 30000) {
+async function triggerStageInContainer(
+  containerRoot,
+  flagName,
+  jsonName,
+  timeoutMs = 30000
+) {
   execFileSync("docker", [
     "exec",
     "eqmd_dev",
     "sh",
     "-lc",
-    `touch ${containerRoot}/apply-correction`,
+    `touch ${containerRoot}/${flagName}`,
   ]);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -67,17 +73,17 @@ async function applyCorrectionInContainer(containerRoot, timeoutMs = 30000) {
           "eqmd_dev",
           "sh",
           "-lc",
-          `test -f ${containerRoot}/correction-applied.json && cat ${containerRoot}/correction-applied.json`,
+          `test -f ${containerRoot}/${jsonName} && cat ${containerRoot}/${jsonName}`,
         ],
         { encoding: "utf8" }
       );
       if (raw.trim()) return JSON.parse(raw);
     } catch {
-      // Wait for fixture loop to apply correction and atomically write JSON.
+      // Wait for fixture loop to apply stage and atomically write JSON.
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error("timed out waiting for correction-applied.json in container");
+  throw new Error(`timed out waiting for ${jsonName} in container`);
 }
 
 async function main() {
@@ -133,17 +139,36 @@ async function main() {
             handshake,
             runRoot,
             password: browserPassword,
-            triggerCorrection: () => applyCorrectionInContainer(containerRoot),
+            triggerCorrection: () =>
+              triggerStageInContainer(
+                containerRoot,
+                "apply-correction",
+                "correction-applied.json"
+              ),
           })
-        : await runInitialScenario({
-            baseUrl: tunnel.url,
-            handshake,
-            runRoot,
-            password: browserPassword,
-          });
+        : scenario === "command"
+          ? await runCommandScenario({
+              baseUrl: tunnel.url,
+              handshake,
+              runRoot,
+              password: browserPassword,
+              triggerCommand: () =>
+                triggerStageInContainer(
+                  containerRoot,
+                  "run-command",
+                  "command-applied.json"
+                ),
+            })
+          : await runInitialScenario({
+              baseUrl: tunnel.url,
+              handshake,
+              runRoot,
+              password: browserPassword,
+            });
     result.assertions = scenarioResult.assertions;
     result.screenshot = scenarioResult.screenshot;
     if (scenarioResult.correction) result.correction = scenarioResult.correction;
+    if (scenarioResult.command) result.command = scenarioResult.command;
     scenarioPassed = true;
   } catch (error) {
     result.error = String(error?.message ?? error);

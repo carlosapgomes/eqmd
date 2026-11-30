@@ -72,15 +72,56 @@ def _create_release_with_event(
     return release
 
 
+def check_immutable_association(
+    actual_patient_id: uuid.UUID,
+    actual_released_at: datetime,
+    expected_patient_id: uuid.UUID,
+    expected_released_at: datetime,
+) -> None:
+    """Fail if an external_result_id attempts to change patient or released_at."""
+    if (
+        actual_patient_id != expected_patient_id
+        or actual_released_at != expected_released_at
+    ):
+        raise LabRevisionConflictError("immutable_association_conflict")
+
+
+def decide_existing_revision(
+    revisions: Sequence[tuple[int, str, str, datetime | None]],
+    current_name: str,
+    current_value: str,
+    item: RemoteRevisionItem,
+) -> tuple[str, bool, bool]:
+    """Pure revision decision shared by write persistence and dry-run preview.
+
+    Returns ``(outcome, should_record_revision, should_update_current)``.
+    """
+    same_rev = next((rev for rev in revisions if rev[0] == item.revision), None)
+    if same_rev is not None:
+        if (same_rev[1], same_rev[2], same_rev[3]) != (
+            item.exam_name,
+            item.value_text,
+            item.published_at,
+        ):
+            raise LabRevisionConflictError("revision_payload_conflict")
+        return "unchanged", False, False
+    max_revision = max((rev[0] for rev in revisions), default=0)
+    if item.revision < max_revision:
+        return "unchanged", True, False
+    content_changed = current_name != item.exam_name or current_value != item.value_text
+    return ("updated" if content_changed else "unchanged"), True, content_changed
+
+
 def _validate_immutable_association(
     existing: LaboratoryResult, patient: Patient, released_at: datetime
 ) -> None:
     existing_release = cast(LaboratoryRelease, existing.release)
-    if (
-        attrgetter("patient_id")(existing_release) != patient.pk
-        or existing_release.released_at != released_at
-    ):
-        raise LabRevisionConflictError("immutable_association_conflict")
+    check_immutable_association(
+        attrgetter("patient_id")(existing_release),
+        existing_release.released_at,
+        patient.pk,
+        released_at,
+    )
 
 
 def _apply_existing_result_revision(
@@ -89,36 +130,27 @@ def _apply_existing_result_revision(
     actor: AbstractBaseUser,
 ) -> str:
     revisions = list(
-        LaboratoryResultRevision.objects.filter(result=existing).order_by("revision")
+        LaboratoryResultRevision.objects.filter(result=existing)
+        .order_by("revision")
+        .values_list("revision", "name", "value", "published_at")
     )
-    same_rev = next((rev for rev in revisions if rev.revision == item.revision), None)
-    if same_rev is not None:
-        if (same_rev.name, same_rev.value, same_rev.published_at) != (
-            item.exam_name,
-            item.value_text,
-            item.published_at,
-        ):
-            raise LabRevisionConflictError("revision_payload_conflict")
-        return "unchanged"
-    max_revision = revisions[-1].revision if revisions else 0
-    LaboratoryResultRevision.objects.create(
-        result=existing,
-        revision=item.revision,
-        name=item.exam_name,
-        value=item.value_text,
-        published_at=item.published_at,
-        actor=actor,
+    outcome, record_rev, update_current = decide_existing_revision(
+        revisions, existing.current_name, existing.current_value, item
     )
-    if item.revision < max_revision:
-        return "unchanged"
-    content_changed = (
-        existing.current_name != item.exam_name
-        or existing.current_value != item.value_text
-    )
-    existing.current_name = item.exam_name
-    existing.current_value = item.value_text
-    existing.save(update_fields=["current_name", "current_value", "updated_at"])
-    return "updated" if content_changed else "unchanged"
+    if record_rev:
+        LaboratoryResultRevision.objects.create(
+            result=existing,
+            revision=item.revision,
+            name=item.exam_name,
+            value=item.value_text,
+            published_at=item.published_at,
+            actor=actor,
+        )
+    if update_current:
+        existing.current_name = item.exam_name
+        existing.current_value = item.value_text
+        existing.save(update_fields=["current_name", "current_value", "updated_at"])
+    return outcome
 
 
 def _apply_item_to_release(

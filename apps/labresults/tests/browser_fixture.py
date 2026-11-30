@@ -10,10 +10,14 @@ import sys
 import time
 import uuid
 from datetime import timedelta
+from io import StringIO
 from typing import Any
+from unittest.mock import patch
 
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.core.management import call_command
 from django.db import connection
+from django.test import override_settings
 from django.utils import timezone
 
 from apps.events.models import Event
@@ -27,6 +31,7 @@ from apps.labresults.tests.browser_settings import assert_browser_settings_safe
 from apps.labresults.tests.helpers import (
     RELEASED_AT,
     FakeHttpTransport,
+    _build_command_browser_responder,
     json_response,
     make_admitted_patient,
     make_feed_change,
@@ -97,6 +102,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
         if not password:
             raise AssertionError("LAB_BROWSER_PASSWORD must be supplied in memory")
         doctor = make_user("browser-doctor", password=password)
+        self._doctor = doctor
         from allauth.account.models import EmailAddress
 
         EmailAddress.objects.create(
@@ -148,6 +154,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             updated_by=doctor,
         )
         self._correction_applied = False
+        self._command_applied = False
         handshake = {
             "run_id": run_id,
             "database": connection.settings_dict["NAME"],
@@ -286,6 +293,86 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             json.dump(payload, fh)
         os.replace(tmp_path, done_json)
 
+    def _run_command_steps(self, patient_pk: uuid.UUID, responder: Any) -> list[str]:
+        stage_settings = {
+            "LAB_RESULTS_SYNC_ENABLED": True,
+            "HGPROXY_BASE_URL": "https://hgproxy.internal",
+            "HGPROXY_API_KEY": "browser-synthetic-key",
+            "HGPROXY_ALLOW_HTTP": False,
+            "LAB_RESULTS_HTTP_TIMEOUT_SECONDS": 5.0,
+            "LAB_RESULTS_HTTP_ATTEMPTS": 1,
+            "LAB_RESULTS_MAX_PAGES_PER_PATIENT": 20,
+        }
+        stage, transport = responder
+        outputs: list[str] = []
+        with (
+            override_settings(**stage_settings),
+            patch(
+                "apps.labresults.services.http_transport.UrllibTransport.get",
+                side_effect=transport.get,
+            ),
+        ):
+            for step in ("boot", "new_release", "correction"):
+                stage["step"] = step
+                out = StringIO()
+                call_command("sync_lab_results", patient=str(patient_pk), stdout=out)
+                outputs.append(out.getvalue().strip())
+        return outputs
+
+    def _apply_browser_command(self, done_json: str) -> None:
+        cmd_patient, _ = make_admitted_patient(
+            self._doctor,
+            name="Paciente Comando Browser",
+            record_number="00888",
+            admission_datetime=RELEASED_AT - timedelta(days=1),
+        )
+        glicose_id, potassio_id, creatinina_id = (
+            uuid.uuid4(),
+            uuid.uuid4(),
+            uuid.uuid4(),
+        )
+        stage = {"step": "boot"}
+        transport = FakeHttpTransport(
+            _build_command_browser_responder(
+                "00888", RELEASED_AT, glicose_id, potassio_id, creatinina_id, stage
+            )
+        )
+        outputs = self._run_command_steps(cmd_patient.pk, (stage, transport))
+        events = list(
+            LaboratoryReleaseEvent.objects.select_related("release")
+            .filter(patient=cmd_patient)
+            .order_by("event_datetime")
+        )
+        if len(events) != 2:
+            raise AssertionError(f"Expected 2 command events, got {len(events)}")
+        payload = {
+            "timeline_url": f"{self.live_server_url}/patients/{cmd_patient.pk}/timeline/",
+            "r1_event_pk": str(events[0].pk),
+            "r2_event_pk": str(events[1].pk),
+            "event_count": len(events),
+            "r1_header_local": _expected_header_local(),
+            "r1_items_after": [
+                {
+                    "external_result_id": str(glicose_id),
+                    "name": "Glicose",
+                    "value": "112",
+                },
+                {
+                    "external_result_id": str(potassio_id),
+                    "name": "Potássio",
+                    "value": "4.1",
+                },
+            ],
+            "old_value": "98",
+            "new_value": "112",
+            "omitted_value": "18-omitida",
+            "command_outputs": outputs,
+        }
+        tmp_path = done_json + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp_path, done_json)
+
     def test_browser_fixture_ready(self):
         """Stay alive until the driver signals scenario completion."""
         sentinel = os.environ.get("LAB_BROWSER_SENTINEL", "")
@@ -298,6 +385,10 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             if sentinel_dir
             else ""
         )
+        cmd_flag = os.path.join(sentinel_dir, "run-command") if sentinel_dir else ""
+        cmd_json = (
+            os.path.join(sentinel_dir, "command-applied.json") if sentinel_dir else ""
+        )
         deadline = time.time() + 300
         while sentinel and time.time() < deadline:
             if (
@@ -307,6 +398,9 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             ):
                 self._apply_browser_correction(done_json)
                 self._correction_applied = True
+            if cmd_flag and os.path.exists(cmd_flag) and not self._command_applied:
+                self._apply_browser_command(cmd_json)
+                self._command_applied = True
             if os.path.exists(sentinel):
                 return
             time.sleep(0.5)

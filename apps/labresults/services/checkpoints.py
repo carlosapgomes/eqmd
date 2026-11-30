@@ -45,7 +45,7 @@ class IncrementalPageCommit:
     stats: PageApplyStats
 
 
-def load_ready_sync_state(
+def load_sync_state(
     context: SelectedPatientContext,
 ) -> LaboratorySyncState | None:
     """Read the durable sync state for a context without creating one."""
@@ -60,6 +60,13 @@ def load_ready_sync_state(
         )
         .first()
     )
+
+
+def load_ready_sync_state(
+    context: SelectedPatientContext,
+) -> LaboratorySyncState | None:
+    """Alias for read-only sync state lookup used by incremental sync."""
+    return load_sync_state(context)
 
 
 @transaction.atomic

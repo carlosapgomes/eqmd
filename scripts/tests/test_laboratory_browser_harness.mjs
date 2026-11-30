@@ -128,7 +128,7 @@ test("findManifestDivergence detects changed and missing files", () => {
   assert.deepEqual(findManifestDivergence(expected, expected), []);
 });
 
-test("parseCliArgs accepts initial and correction scenarios while delegating runtime checks", () => {
+test("parseCliArgs accepts initial, correction and command scenarios while delegating runtime checks", () => {
   const initial = parseCliArgs([
     "--scenario", "initial", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
   ]);
@@ -137,11 +137,15 @@ test("parseCliArgs accepts initial and correction scenarios while delegating run
     "--scenario", "correction", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
   ]);
   assert.deepEqual(correction, { runId: RUN_ID, scenario: "correction" });
+  const command = parseCliArgs([
+    "--scenario", "command", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
+  ]);
+  assert.deepEqual(command, { runId: RUN_ID, scenario: "command" });
   assert.throws(() =>
-    parseCliArgs(["--scenario", "command", "--run-id", RUN_ID, "--allow-owned-test-db", "1"])
+    parseCliArgs(["--scenario", "unknown-future", "--run-id", RUN_ID, "--allow-owned-test-db", "1"])
   );
   assert.throws(() =>
-    parseCliArgs(["--scenario", "correction", "--run-id", RUN_ID])
+    parseCliArgs(["--scenario", "command", "--run-id", RUN_ID])
   );
 });
 

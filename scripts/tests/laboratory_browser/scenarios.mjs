@@ -232,3 +232,77 @@ export async function runCorrectionScenario({
     await browser.close();
   }
 }
+
+export async function runCommandScenario({
+  baseUrl,
+  handshake,
+  runRoot,
+  password,
+  triggerCommand,
+}) {
+  const executablePath = process.env.CHROME_PATH || "/usr/bin/google-chrome";
+  const browser = await chromium.launch({
+    executablePath,
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  });
+  const assertions = [];
+  const check = (name, condition) => {
+    assert(condition, name);
+    assertions.push(name);
+  };
+  try {
+    const { page } = await openAuthenticatedTimeline(
+      browser, baseUrl, handshake, password, check
+    );
+    const cmd = await triggerCommand();
+    check("command created exactly two cards (latest + incremental)", cmd.event_count === 2);
+    check(
+      "command outputs stayed sanitized",
+      cmd.command_outputs.length === 3 &&
+        cmd.command_outputs.every((line) => !line.includes("browser-synthetic-key"))
+    );
+
+    await page.goto(cmd.timeline_url.replace(handshake.live_server_url, baseUrl), {
+      waitUntil: "networkidle",
+    });
+    const timelineText = await page.locator("body").innerText();
+    check("omitted older bootstrap release is absent", !timelineText.includes(cmd.omitted_value));
+
+    const r1Card = page.locator(`article[aria-labelledby="event-${cmd.r1_event_pk}-title"]`);
+    const r2Card = page.locator(`article[aria-labelledby="event-${cmd.r2_event_pk}-title"]`);
+    check("both command cards rendered once", (await r1Card.count()) === 1 && (await r2Card.count()) === 1);
+
+    const r1Text = await r1Card.innerText();
+    check("r1 card shows technical author and update badge", r1Text.includes("Sistema — Laboratório") && r1Text.includes("Atualizado em"));
+    check("r1 card shows revised glucose and potassium", r1Text.includes("Glicose: 112") && r1Text.includes("Potássio: 4.1"));
+    check("r1 card hides superseded value", !r1Text.includes(cmd.old_value));
+
+    const r2Text = await r2Card.innerText();
+    check("r2 card shows incremental creatinine without false update badge", r2Text.includes("Creatinina: 1.1") && !r2Text.includes("Atualizado em"));
+
+    await r1Card.locator(".copy-content-btn").first().click();
+    await page.waitForTimeout(500);
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    const expectedCopy = buildExpectedCopyText(cmd.r1_header_local, cmd.r1_items_after);
+    check("command r1 copy matches current items without historical values", copied === expectedCopy && !copied.includes(cmd.old_value));
+
+    await r1Card.locator('a[href*="/labresults/release/"]').first().click();
+    await page.waitForURL(/\/labresults\/release\//, { timeout: 30000 });
+    const detailText = await page.locator("body").innerText();
+    check("command detail shows revision 1 and 2 history", detailText.includes("Revisão 1") && detailText.includes(cmd.old_value) && detailText.includes("Revisão 2") && detailText.includes(cmd.new_value));
+    check("command detail shows technical author and no write forms", detailText.includes("Sistema — Laboratório") && (await page.locator(".container form").count()) === 0);
+
+    await page.screenshot({ path: path.join(runRoot, "command.png"), fullPage: true });
+    return {
+      assertions,
+      screenshot: "command.png",
+      command: {
+        r1_event_pk: cmd.r1_event_pk,
+        r2_event_pk: cmd.r2_event_pk,
+        event_count: cmd.event_count,
+      },
+    };
+  } finally {
+    await browser.close();
+  }
+}
