@@ -1,0 +1,345 @@
+# laboratory-synchronization — Delta Specification
+
+## Purpose
+
+Sincronizar resultados do hgproxy para pacientes internados no EquipeMed,
+com carga inicial restrita, processamento incremental e retomada segura.
+
+## ADDED Requirements
+
+### Requirement: Local inpatient selection is authoritative
+
+The synchronization SHALL select all non-deleted EquipeMed patients whose
+status is exactly “Internado”. Remote census membership, collection eligibility
+and admission identifiers SHALL NOT gate result queries or imports. Emergency
+status SHALL NOT be included.
+
+#### Scenario: Census disagreement does not exclude a patient
+
+- **GIVEN** an EquipeMed inpatient with a valid record and local admission
+- **WHEN** hgproxy reports a different admission or absence from its census
+- **THEN** the command still queries laboratory results by record
+- **AND** eligible retained results can be imported
+
+#### Scenario: Other local statuses are excluded
+
+- **WHEN** the command selects patients
+- **THEN** emergency, outpatient, discharged, transferred, deceased and
+  soft-deleted patients are not processed
+
+### Requirement: Safe record matching and local admission boundary
+
+The system SHALL match by validated numeric record, preserving leading zeros,
+and use the current EquipeMed admission timestamp as a strict release boundary.
+Invalid or ambiguous identity or admission data SHALL be reported without
+approximate matching or an invented temporal boundary.
+
+#### Scenario: Numeric record normalization
+
+- **WHEN** a valid local record contains presentation separators
+- **THEN** the API receives its normalized numeric textual form
+- **AND** leading zeros remain significant
+- **AND** the stored EquipeMed record is not rewritten
+
+#### Scenario: Invalid local prerequisites
+
+- **WHEN** an inpatient has a temporary/non-numeric record or no unambiguous
+  current local admission timestamp
+- **THEN** the command reports a validation failure for that patient
+- **AND** no historical results are imported without a valid boundary
+- **AND** valid other inpatients can still be processed
+
+#### Scenario: Normalization collision
+
+- **WHEN** distinct retained patients own numbers that normalize to the same
+  remote record, such as “12-34” and “1234”
+- **THEN** synchronization refuses the ambiguous association
+- **AND** it does not modify either patient's identity or results
+
+#### Scenario: Strict timestamp boundary
+
+- **GIVEN** the local admission timestamp is B
+- **WHEN** a result is released before B, exactly at B, or after B
+- **THEN** only the result strictly after B is eligible
+- **AND** comparison uses timezone-aware instants, not calendar-day rounding
+
+### Requirement: Latest eligible release on initial import
+
+For a new local admission/record context, the system SHALL initially import
+only the most recent available release strictly after the local admission.
+Every item in that release SHALL be included, even across API pages. Older
+releases SHALL NOT generate initial events or stored clinical revisions.
+
+#### Scenario: Several available releases
+
+- **GIVEN** one pre-admission release and three later releases
+- **WHEN** the initial import succeeds
+- **THEN** exactly the newest eligible release is represented by a card
+- **AND** its complete item group is imported
+- **AND** the other releases are not imported as initial clinical history
+
+#### Scenario: Latest release spans multiple pages
+
+- **WHEN** the newest release has items on several snapshot pages
+- **THEN** all its items are imported into the same card
+- **AND** results from older groups on those pages remain omitted
+
+#### Scenario: No eligible release in an accepted snapshot
+
+- **WHEN** a valid available snapshot contains no result strictly after admission
+  and its coverage ends strictly after the local admission timestamp B
+- **THEN** no event is created and an empty baseline can be established
+- **AND** subsequent new eligible releases are consumed incrementally
+
+#### Scenario: Empty snapshot still reflects a previous admission
+
+- **GIVEN** the local patient has a new admission timestamp B
+- **WHEN** the snapshot has no eligible result and its available coverage ends
+  before or exactly at B, or no usable coverage boundary is available
+- **THEN** bootstrap remains pending and its feed cursor is not adopted
+- **AND** when a later snapshot contains several eligible releases, only its
+  most recent complete release is initially imported
+
+#### Scenario: Eligible retained results do not require matching coverage
+
+- **WHEN** the snapshot contains eligible results but metadata describes an
+  old, uninitialized or stale remote episode
+- **THEN** the newest eligible complete group can still be imported
+- **AND** the empty-baseline coverage rule does not become a remote census gate
+
+#### Scenario: Patient has never been collected
+
+- **WHEN** the snapshot is empty and its metadata is uninitialized rather than
+  an accepted empty collection
+- **THEN** no event is created and initial import remains pending
+- **AND** the next attempt still uses the latest-release initial policy
+
+### Requirement: Consistent initial snapshot to incremental handoff
+
+The system SHALL finish the complete consistent snapshot before adopting its
+incremental continuation cursor. A snapshot failure SHALL NOT leave a partially
+imported initial release or an advanced checkpoint. Publication during paging
+SHALL remain discoverable after the handoff.
+
+#### Scenario: Initial pagination fails
+
+- **WHEN** a later snapshot page fails after earlier pages were read
+- **THEN** no part of the initial release or continuation checkpoint is committed
+- **AND** the next attempt can retry initial import safely
+
+#### Scenario: Source publishes during initial import
+
+- **WHEN** a result is published after the snapshot's fixed cut while its pages
+  are being consumed
+- **THEN** the subsequent feed continuation can deliver that result
+- **AND** it is not lost by using the wall-clock time of the import
+
+### Requirement: Incremental catch-up imports all new releases
+
+After initial import, the system SHALL consume all available feed pages since
+the durable checkpoint and import every newly published eligible release, not
+only the most recent. Results SHALL NOT be selected by the last job's wall-clock
+time, and release groups SHALL remain unique.
+
+#### Scenario: Several releases accumulated during an outage
+
+- **WHEN** three eligible releases appeared since the last successful checkpoint
+- **THEN** all three are imported, grouped by exact release instant
+- **AND** the final checkpoint follows the fully processed pages
+
+#### Scenario: Newly discovered release has an older clinical date
+
+- **WHEN** a newly published result has a release instant after local admission
+  but earlier than the latest displayed release
+- **THEN** it is still imported rather than rejected as old by a date watermark
+
+#### Scenario: New item exposes a group omitted from the initial snapshot
+
+- **WHEN** a created result belongs to an eligible release omitted at bootstrap
+- **THEN** the group is materialized with its other available items at a
+  consistent source snapshot
+- **AND** failure to fetch the complete group prevents committing that feed page
+
+### Requirement: Revisions preserve the initial-history policy
+
+The system SHALL apply newer revisions to imported release groups without a
+second card. A correction alone to a group deliberately omitted from initial
+import SHALL NOT create a retroactive card. Older or identical redelivery
+SHALL NOT regress the current values.
+
+#### Scenario: Correction of an imported release
+
+- **WHEN** an updated feed item belongs to an imported release
+- **THEN** the original card is updated and observed history is retained
+
+#### Scenario: Correction of an omitted initial release
+
+- **WHEN** only an updated item arrives for a release intentionally omitted
+  during initial import and no card exists for that release
+- **THEN** no retroactive card is created
+- **AND** the change can be acknowledged locally by advancing the checkpoint
+
+#### Scenario: Enrichment is ahead of the feed
+
+- **GIVEN** a complete-group snapshot already provided revision 3
+- **WHEN** a later feed page redelivers revision 2 or revision 3
+- **THEN** current values remain at revision 3 without another clinical update
+
+### Requirement: Atomic checkpoints and idempotent replay
+
+The system SHALL commit a processed feed page and its checkpoint atomically.
+Replaying accepted result revisions SHALL NOT duplicate groups, items or
+history. Conflicting payloads for the same source identity/revision SHALL fail
+without advancing that page's checkpoint.
+
+#### Scenario: Failure after materializing a page
+
+- **WHEN** a failure occurs before its checkpoint transaction commits
+- **THEN** both that page's result changes and checkpoint are rolled back
+- **AND** previously committed pages remain intact
+
+#### Scenario: Repeated page after interruption
+
+- **WHEN** an already accepted page is delivered again
+- **THEN** event, item and revision identities remain unique
+- **AND** no duplicate or false correction is presented
+
+#### Scenario: Terminal empty feed repeats its input cursor
+
+- **WHEN** the feed returns no changes, has_more=false and a next_cursor equal
+  to the cursor submitted by the consumer
+- **THEN** the page completes successfully as a no-op, without retry or loop error
+- **AND** events, revisions and content-update timestamps remain unchanged
+- **AND** the same empty terminal response on a future run is also valid
+
+#### Scenario: Conflicting source identity
+
+- **WHEN** the same result revision has different content or changes its
+  immutable patient/release association
+- **THEN** the page is rejected and its checkpoint is preserved
+
+### Requirement: Context changes do not cross patient episodes
+
+The system SHALL revalidate local status, record and admission boundary before
+committing results. A changed admission, admission timestamp or record SHALL
+start a new initial-import context while preserving prior events and history.
+A status change alone SHALL NOT delete results or reset a valid context.
+
+#### Scenario: Patient is discharged during an API call
+
+- **WHEN** the patient's status ceases to be Internado before commit
+- **THEN** that pending unit is not written and its checkpoint is not advanced
+- **AND** existing results remain readable
+
+#### Scenario: New local admission or record
+
+- **WHEN** a selected patient's admission, admission timestamp or normalized
+  record differs from the saved context
+- **THEN** the new context uses the latest eligible initial-release policy
+- **AND** old cards are preserved and matching release cards are not duplicated
+
+#### Scenario: Same context resumes after temporary status change
+
+- **WHEN** the patient returns to Internado without changing record/admission
+- **THEN** synchronization resumes its saved incremental checkpoint
+
+### Requirement: Scheduled command and non-mutating preview
+
+The system SHALL provide `sync_lab_results` for periodic non-interactive use,
+with an optional `--patient UUID` restriction and a `--dry-run` preview.
+Disabled synchronization SHALL perform no external access or writes. Preview
+SHALL use the same import rules without changing durable application state.
+
+#### Scenario: Default periodic execution
+
+- **WHEN** synchronization is enabled and the command runs without restriction
+- **THEN** all locally selected inpatients are considered
+- **AND** no interactive prompt or human authorship is required
+
+#### Scenario: Dry run before any import
+
+- **WHEN** the operator runs the enabled command with --dry-run
+- **THEN** it reports planned import/update counts without clinical values
+- **AND** users, states, checkpoints, events, revisions, audit and caches remain
+  unchanged
+
+#### Scenario: Restricted execution retains eligibility
+
+- **WHEN** --patient names a patient not currently Internado
+- **THEN** no laboratory import or external lookup is performed for that patient
+
+### Requirement: Failures remain explicit and recoverable
+
+The system SHALL use finite HTTP timeouts/retries and prevent simultaneous
+command executions across hosts. Patient-specific failures SHALL preserve the
+last valid checkpoint and permit other patients to proceed. Authentication or
+configuration failures SHALL abort globally. Invalid cursors SHALL NOT be reset
+automatically.
+
+#### Scenario: Transient failure
+
+- **WHEN** the source times out or responds with a retryable server failure
+- **THEN** bounded retry can occur and an exhausted failure preserves local data
+- **AND** later command execution can resume from the saved checkpoint
+
+#### Scenario: Another command owns the integration lock
+
+- **WHEN** a second command starts while the first holds the database lock
+- **THEN** it reports already_running without querying the source or writing
+
+#### Scenario: Invalid cursor or authorization
+
+- **WHEN** the source returns HTTP 400 with error.code=invalid_cursor or rejects
+  the API key with HTTP 401
+- **THEN** the error is explicit and no zero-position restart occurs
+- **AND** invalid_cursor is reported locally as cursor_invalid without retry
+- **AND** API-key rejection aborts the run without trying every remaining patient
+
+#### Scenario: Cursor signing is unavailable at the source
+
+- **WHEN** the source returns HTTP 503 with
+  error.code=cursor_signing_unavailable
+- **THEN** the run aborts globally without retrying this configuration failure
+- **AND** other patients are not queried and durable checkpoints are preserved
+
+#### Scenario: Another bad request is not a cursor reset signal
+
+- **WHEN** HTTP 400 has code invalid_parameter or unknown_parameter
+- **THEN** it is reported as a non-retryable request-contract failure
+- **AND** it is not classified as cursor_invalid or used to reset a checkpoint
+
+#### Scenario: Broken pagination or response contract
+
+- **WHEN** a continuation repeats a visited cursor, a page cannot be validated
+  or a configured page budget is exhausted while continuation remains
+- **THEN** the affected import unit fails without silent truncation
+- **AND** continuation means has_more=true for the feed or non-null next_cursor
+  for a snapshot, not an empty terminal feed with the same cursor
+
+### Requirement: Sanitized operation without a completeness guarantee
+
+The system SHALL expose operational counts, failure status and structured
+reasons without leaking clinical content, records, credentials or cursors.
+Operation documentation SHALL distinguish local polling from upstream
+collection and provide a suspended three-hour cron example and safe rollback.
+
+#### Scenario: Partial failure summary
+
+- **WHEN** one patient fails and another succeeds
+- **THEN** successful work is retained, aggregate counts distinguish failures,
+  and the command exits non-zero
+- **AND** logs contain no patient names, records, result values, secrets,
+  complete request URLs, response bodies or cursors
+
+#### Scenario: Successful empty query is not a completeness claim
+
+- **WHEN** the source returns no new changes or retained but stale data
+- **THEN** existing results are preserved
+- **AND** the command does not claim that every hospital result was collected
+
+#### Scenario: Operator adopts the cron example
+
+- **WHEN** the documented schedule is reviewed before activation
+- **THEN** it is suspended by default, runs every three hours without TTY and
+  requires one explicitly approved scheduling origin
+- **AND** rollback disables ingestion without deleting clinical history
