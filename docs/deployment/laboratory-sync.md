@@ -1,0 +1,127 @@
+# Sincronização Laboratorial (`sync_lab_results`) — Runbook Operacional
+
+Este guia descreve a configuração segura, validação pré-ativação, operação
+periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
+**EquipeMed** (`apps.labresults`).
+
+## Limite de responsabilidade e ausência de garantia de completude
+
+- O comando `sync_lab_results` realiza apenas consultas periódicas (`GET`) ao
+  hgproxy para pacientes com status local exatamente `Internado`.
+- **Coleta na origem vs. polling local:** o hgproxy coleta resultados no
+  hospital em cadência própria (padrão de referência `4h`), enquanto o cron do
+  EquipeMed consulta o hgproxy a cada `3h` (`0 */3 * * *`). A latência total
+  combina coleta remota, agendamento local, filas e eventuais falhas
+  transitórias; portanto, **não há SLA de 3 horas nem garantia de completude**.
+- Consultas vazias disponíveis ou dados marcados como `stale` preservam os
+  registros já importados sem afirmar que todos os exames hospitalares foram
+  coletados. O sistema hospitalar continua sendo a fonte primária de consulta.
+
+## Pré-requisitos antes da primeira ativação
+
+1. **Migrações aditivas aplicadas (com aprovação separada):** confirmar que as
+   migrações de `apps.labresults` foram aplicadas no ambiente alvo. Não criar
+   nem alterar o usuário técnico `system-laboratory` manualmente.
+2. **Variáveis de ambiente privadas (sem segredos em CLI, Git ou cron):**
+   definir apenas no arquivo privado de ambiente do container (`--env-file`):
+   - `LAB_RESULTS_SYNC_ENABLED=false` (manter `false` até concluir a validação)
+   - `HGPROXY_BASE_URL=https://...`
+   - `HGPROXY_API_KEY=...` (nunca registrar em logs, cron ou repositório)
+   - `HGPROXY_ALLOW_HTTP=false` (alterar para `true` apenas com rede privada
+     isolada explicitamente aprovada)
+   - `LAB_RESULTS_HTTP_TIMEOUT_SECONDS=10`
+   - `LAB_RESULTS_HTTP_ATTEMPTS=3`
+   - `LAB_RESULTS_MAX_PAGES_PER_PATIENT=1000`
+3. **Conectividade e fuso horário:** validar a partir do container `eqmd` que
+   `HGPROXY_BASE_URL` está acessível e conferir `timedatectl` no host e `TZ` no
+   container antes de habilitar o cron.
+4. **Origem única de agendamento:** habilitar o cron em **apenas um host**
+   autorizado.
+
+## Ensaio sintético, dry-run e aprovação da primeira escrita
+
+1. **Simulação sem escrita (`--dry-run`):** após configurar o ambiente privado e
+   habilitar temporariamente `LAB_RESULTS_SYNC_ENABLED=true` apenas para o
+   ensaio (ou via aprovação operacional explícita), executar sem TTY (`exec -T`):
+
+   ```bash
+   docker compose -f <EQMD_APP_DIR>/docker-compose.yml \
+     --env-file <EQMD_APP_DIR>/.env.prod \
+     exec -T eqmd python manage.py sync_lab_results --dry-run
+   ```
+
+   Conferir apenas contagens agregadas (`selected`, `queried`,
+   `created_releases`, `updated_releases`, `skipped`, `failed`, `reasons`),
+   sem dados clínicos, prontuários ou cursores.
+
+2. **Aprovação da primeira execução com escrita:** após validar o `--dry-run`,
+   executar uma vez `python manage.py sync_lab_results` sem `--dry-run` (com
+   `exec -T`) mediante aprovação operacional explícita.
+3. **Ativação do cron separado (suspenso por padrão):** somente após o aceite
+   da primeira execução real, copiar
+   `deploy/cron/laboratory-results.cron.example` e remover o prefixo suspenso
+   `# LAB_SYNC_JOB` (mais o espaço seguinte) da única linha `0 */3 * * *`,
+   mantendo `exec -T` (sem TTY) e `--env-file` privado. Não alterar os cinco
+   jobs históricos da migração `eon`.
+
+## Comportamento de cache (`LocMemCache` por processo)
+
+- O EquipeMed utiliza `django.core.cache.backends.locmem.LocMemCache` como
+  backend padrão. Como o `LocMemCache` é **isolado por processo**, a execução
+  CLI (`sync_lab_results`) invalida apenas o cache do processo do comando e
+  **não** invalida a memória dos processos web (`gunicorn`/workers).
+- Impacto visível para usuários após nova importação ou correção:
+  - **Listagem dos cards na timeline:** **não** usa essas chaves de
+    `LocMemCache`; novos cards e valores atualizados aparecem imediatamente ao
+    recarregar a timeline.
+  - **Opções de filtro (`timeline_filters_<id>`), autores disponíveis
+    (`event_creators_<id>`) e contagens por tipo (`event_type_counts_<id>`):**
+    podem atrasar até **300 segundos** (5 minutos) nos workers web.
+  - **Contagens gerais de eventos (`event_counts_<id>`):** podem atrasar até
+    **60 segundos** (1 minuto) nos workers web.
+
+## Exclusão mútua, logs e códigos de saída
+
+- **Exclusão mútua:** o comando adquire um advisory lock de sessão no
+  PostgreSQL (`pg_try_advisory_lock`) não bloqueante na mesma conexão até o
+  bloco `finally`. Se outro processo já detiver o lock, retorna status
+  `already_running` com código de saída `0` e sem chamadas HTTP ao hgproxy.
+  Perda da conexão de lock aborta a execução imediatamente com saída não-zero,
+  sem reconectar nem continuar sem lock.
+- **Códigos de saída:**
+  - `0`: execução concluída sem falhas, `no-op`, `disabled`, `already_running`
+    ou `--dry-run` sem erros.
+  - Diferente de `0`: falhas de seleção/cadastro (`missing_admission`,
+    `temporary_record`, `record_collision`), erros por paciente
+    (`cursor_invalid`, falhas transitórias esgotadas, conflitos) ou aborto
+    global (`unauthorized`, `cursor_signing_unavailable`, configuração
+    inválida, perda de lock).
+- **Logs sanitizados:** registram somente contagens agregadas e códigos de
+  motivo estruturados (`never_collected`, `pending_coverage`, `empty_ready`,
+  `noop`, `cursor_invalid`, etc.). Nomes, prontuários, valores de exames, URLs
+  completas, corpos de resposta, API keys e cursores nunca são emitidos.
+- **Diagnóstico restrito:** `--patient <UUID>` restringe a execução e imprime o
+  UUID local apenas no console, mantendo a exclusão de não-internados.
+
+## Tratamento de falhas operacionais
+
+- **`cursor_invalid` (HTTP 400 `invalid_cursor`):** preservam-se o checkpoint e
+  os dados do paciente sem reset automático nem novo bootstrap silencioso.
+  Investigar e recuperar a chave de assinatura de cursores no hgproxy ou abrir
+  procedimento supervisionado específico.
+- **`cursor_signing_unavailable` (HTTP 503):** indica indisponibilidade de
+  configuração de assinatura no hgproxy. O comando aborta globalmente sem
+  retentativa nem multiplicação de chamadas aos demais pacientes, preservando
+  páginas já confirmadas; reexecutar após correção no hgproxy.
+
+## Rollback seguro (sem exclusão de dados)
+
+1. Suspender imediatamente o cron (recolocar `# LAB_SYNC_JOB` ou remover o
+   arquivo em `/etc/cron.d/`).
+2. Definir `LAB_RESULTS_SYNC_ENABLED=false` no arquivo privado de ambiente e
+   recarregar apenas se necessário.
+3. **Nunca** executar reverse migration destrutiva nem excluir registros de
+   `LaboratoryRelease`, `LaboratoryReleaseEvent`, `LaboratoryResult`,
+   `LaboratoryResultRevision`, `LaboratorySyncState` ou o usuário técnico
+   `system-laboratory`. Caso seja necessário reverter código, manter versão
+   compatível com o schema aditivo e com a interface de leitura habilitada.

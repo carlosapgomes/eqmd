@@ -43,6 +43,27 @@ def can_access_patient(user: Any, patient: Any) -> bool:
     return getattr(user, 'is_authenticated', False)
 
 
+def is_laboratory_event(event: Any) -> bool:
+    """Whether an event is a linked laboratory release (type 4 subclass).
+
+    Legacy type-4 events without the subclass are not laboratory imports.
+    The timeline attaches ``is_laboratory_release`` during prefetch, so the
+    common path costs no query; direct callers fall back to one Exists query
+    only for type-4 candidates.
+    """
+    if event is None or getattr(event, "event_type", None) != 4:
+        return False
+    attached = getattr(event, "is_laboratory_release", None)
+    if attached is not None:
+        return bool(attached)
+    pk = getattr(event, "pk", None)
+    if pk is None:
+        return False
+    from apps.labresults.models import LaboratoryReleaseEvent
+
+    return LaboratoryReleaseEvent.all_objects.filter(pk=pk).exists()
+
+
 def is_tag_audit_event(event: Any) -> bool:
     """
     Check whether an event is an immutable patient tag audit event.
@@ -226,6 +247,9 @@ def can_edit_event(user: Any, event: Any) -> bool:
         return False
 
     if is_tag_audit_event(event):
+        return False
+
+    if is_laboratory_event(event):
         return False
 
     if not getattr(user, 'is_authenticated', False):
@@ -500,6 +524,9 @@ def can_delete_event(user: Any, event: Any) -> bool:
         return False
 
     if is_tag_audit_event(event):
+        return False
+
+    if is_laboratory_event(event):
         return False
 
     if not getattr(user, 'is_authenticated', False):

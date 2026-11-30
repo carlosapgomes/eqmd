@@ -1,0 +1,13 @@
+# EquipeMed laboratory results synchronization cron example (slice S4).
+# Installed SUSPENDED by default: job lines start with "# LAB_SYNC_JOB ".
+# Do not uncomment until connectivity, --dry-run, and the first authorized
+# write execution succeed (see docs/deployment/laboratory-sync.md).
+# Enable on a SINGLE scheduling host/origin only; the command also enforces
+# a PostgreSQL session advisory lock across concurrent callers.
+# Never store HGPROXY_API_KEY or other secrets in this file; pass them only
+# through the private --env-file loaded into the eqmd container.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# sync_lab_results — every 3 hours in container/host local time, without TTY.
+# LAB_SYNC_JOB 0 */3 * * * root docker compose -f <EQMD_APP_DIR>/docker-compose.yml --env-file <EQMD_APP_DIR>/.env.prod exec -T eqmd python manage.py sync_lab_results

@@ -1,0 +1,446 @@
+"""R3-R6: snapshot bootstrap, strict boundary, atomic handoff, coverage & context."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlparse
+
+from django.test import TestCase
+from django.urls import reverse
+
+from apps.accounts.models import EqmdCustomUser
+from apps.labresults.contracts import (
+    HgproxyClientConfig,
+    HttpResponse,
+    LabCursorSigningUnavailableError,
+    SelectedPatientContext,
+)
+from apps.labresults.models import (
+    LaboratoryRelease,
+    LaboratoryReleaseEvent,
+    LaboratoryResult,
+    LaboratoryResultRevision,
+    LaboratorySyncState,
+)
+from apps.labresults.services.bootstrap import (
+    bootstrap_patient_context,
+    bootstrap_selected_inpatients,
+)
+from apps.labresults.services.client import HgproxyLaboratoryClient
+from apps.labresults.services.selection import select_inpatient_contexts
+from apps.labresults.tests.helpers import (
+    FakeHttpTransport,
+    err_response,
+    json_response,
+    make_admitted_patient,
+    make_feed_payload,
+    make_meta_payload,
+    make_user,
+)
+from apps.labresults.tests.helpers import (
+    rev_item as _rev,
+)
+from apps.labresults.tests.helpers import (
+    snap_page as _snap,
+)
+from apps.patients.models import Patient, PatientAdmission
+
+CONFIG = HgproxyClientConfig(
+    base_url="https://hgproxy.internal",
+    api_key="test-key",
+    attempts=2,
+    max_pages_per_patient=50,
+)
+B0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+
+def _run(payload: dict, ctx: SelectedPatientContext) -> str:
+    client = HgproxyLaboratoryClient(
+        CONFIG, transport=FakeHttpTransport(lambda *_: json_response(payload))
+    )
+    return bootstrap_patient_context(client, ctx).status
+
+
+def _ctx_for(patient: Patient) -> SelectedPatientContext:
+    return select_inpatient_contexts(patient_id=patient.pk).selected[0]
+
+
+class BootstrapLatestReleaseTests(TestCase):
+    doctor: EqmdCustomUser
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("boot-doctor")
+
+    def _assert_timeline_and_detail(
+        self, patient: Patient, release: LaboratoryRelease
+    ) -> None:
+        self.client.force_login(self.doctor)
+        timeline_html = self.client.get(
+            reverse(
+                "apps.patients:patient_events_timeline",
+                kwargs={"patient_id": patient.pk},
+            )
+        ).content.decode()
+        self.assertIn("Hemoglobina: 13.5", timeline_html)
+        self.assertIn("Leucócitos: 7200", timeline_html)
+        self.assertNotIn("Exato em B", timeline_html)
+        self.assertNotIn("Pré-admissão", timeline_html)
+        event = LaboratoryReleaseEvent.objects.get(release=release)
+        detail = self.client.get(
+            reverse("labresults:release_detail", kwargs={"pk": event.pk})
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn("Hemoglobina", detail.content.decode())
+
+    def _two_page_latest_transport(
+        self, r_latest: datetime, id1: uuid.UUID, id2: uuid.UUID
+    ) -> FakeHttpTransport:
+        p1 = _snap(
+            "00555",
+            [
+                _rev("00555", "Hemoglobina", "13.5", r_latest, id1),
+                _rev("00555", "Antigo", "1", B0 + timedelta(hours=3)),
+            ],
+            next_cursor="snap-p2",
+            changes_cursor="feed-cur-cut",
+            count=5,
+        )
+        p2 = _snap(
+            "00555",
+            [
+                _rev("00555", "Leucócitos", "7200", r_latest, id2),
+                _rev("00555", "Exato em B", "2", B0),
+                _rev("00555", "Pré-admissão", "3", B0 - timedelta(hours=2)),
+            ],
+            changes_cursor="feed-cur-cut",
+            count=5,
+        )
+        return FakeHttpTransport(
+            lambda url, *_: json_response(
+                p1 if "cursor" not in parse_qs(urlparse(url).query) else p2
+            )
+        )
+
+    def test_imports_only_latest_release_strictly_after_b_across_pages(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00-555", admission_datetime=B0
+        )
+        r_latest = B0 + timedelta(hours=8)
+        id1, id2 = uuid.uuid4(), uuid.uuid4()
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=self._two_page_latest_transport(r_latest, id1, id2)
+        )
+        outcome = bootstrap_patient_context(client, _ctx_for(patient), page_size=2)
+        self.assertEqual((outcome.status, outcome.imported_items), ("imported", 2))
+        release = LaboratoryRelease.objects.get(patient=patient)
+        self.assertEqual(release.released_at, r_latest)
+        items = LaboratoryResult.objects.filter(release=release).order_by(
+            "current_name"
+        )
+        self.assertEqual([r.external_result_id for r in items], [id1, id2])
+        self.assertEqual(LaboratoryResultRevision.objects.count(), 2)
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.READY)
+        self.assertEqual(state.changes_cursor, "feed-cur-cut")
+        self._assert_timeline_and_detail(patient, release)
+
+    def test_late_page_failure_leaves_no_partial_release_or_cursor(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00777", admission_datetime=B0
+        )
+        page1 = _snap(
+            "00777",
+            [_rev("00777", "Sódio", "140", B0 + timedelta(hours=2))],
+            next_cursor="snap-p2",
+        )
+
+        def responder(url: str, *_: object) -> HttpResponse:
+            if "cursor" not in parse_qs(urlparse(url).query):
+                return json_response(page1)
+            return err_response("invalid_cursor", status_code=400)
+
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(responder), sleep_fn=lambda _: None
+        )
+        ctx = select_inpatient_contexts(patient_id=patient.pk).selected[0]
+        outcome = bootstrap_patient_context(client, ctx)
+        self.assertEqual(
+            (outcome.status, outcome.reason_code), ("failed", "cursor_invalid")
+        )
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 0)
+        self.assertEqual(LaboratoryResult.objects.count(), 0)
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertIsNone(state.changes_cursor)
+        self.assertEqual(state.last_error_code, "cursor_invalid")
+
+    def _concurrent_transport(self, late_id: uuid.UUID) -> FakeHttpTransport:
+        r1, r2 = B0 + timedelta(hours=1), B0 + timedelta(hours=2)
+        calls = {"n": 0}
+
+        def responder(url: str, *_: object) -> HttpResponse:
+            parsed = urlparse(url)
+            if parsed.path.endswith("/laboratory-results"):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return json_response(
+                        _snap(
+                            "00888",
+                            [_rev("00888", "Potássio", "4.2", r1)],
+                            next_cursor="p2",
+                            changes_cursor="cut-seq-10",
+                        )
+                    )
+                return json_response(_snap("00888", changes_cursor="cut-seq-10"))
+            self.assertEqual(parse_qs(parsed.query)["cursor"], ["cut-seq-10"])
+            change = {
+                "id": str(uuid.uuid4()),
+                "sequence": 11,
+                "change_type": "created",
+                "result_id": str(late_id),
+                "revision": 1,
+                "published_at": (r2 + timedelta(minutes=1)).isoformat(),
+                "result": _rev("00888", "Ureia", "35", r2, late_id),
+            }
+            return json_response(
+                make_feed_payload(
+                    record="00888",
+                    has_more=False,
+                    next_cursor="cut-seq-11",
+                    changes=[change],
+                )
+            )
+
+        return FakeHttpTransport(responder)
+
+    def test_concurrent_publication_after_cut_remains_discoverable(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00888", admission_datetime=B0
+        )
+        late_id = uuid.uuid4()
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=self._concurrent_transport(late_id)
+        )
+        self.assertEqual(
+            bootstrap_patient_context(client, _ctx_for(patient)).status, "imported"
+        )
+        state = LaboratorySyncState.objects.get(patient=patient)
+        feed_page = client.fetch_laboratory_changes_page(
+            record="00888", cursor=state.changes_cursor
+        )
+        self.assertEqual([c.result_id for c in feed_page.changes], [late_id])
+
+
+class BootstrapCoverageAndCensusTests(TestCase):
+    doctor: EqmdCustomUser
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("cov-doctor")
+
+    def test_empty_baseline_requires_available_and_coverage_before_gt_b(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="1001", admission_datetime=B0
+        )
+        ctx = _ctx_for(patient)
+        pending_metas = (
+            make_meta_payload(
+                record="1001",
+                data_state="available",
+                covered_from=B0 - timedelta(days=2),
+                covered_before=B0,
+            ),
+            make_meta_payload(record="1001", data_state="uninitialized"),
+        )
+        for meta in pending_metas:
+            payload = _snap("1001", changes_cursor="cur-old", meta=meta)
+            self.assertEqual(_run(payload, ctx), "pending_coverage")
+            state = LaboratorySyncState.objects.get(patient=patient)
+            self.assertEqual(state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+            self.assertIsNone(state.changes_cursor)
+
+        ready_payload = _snap(
+            "1001",
+            changes_cursor="cur-empty-ready",
+            meta=make_meta_payload(
+                record="1001",
+                data_state="available",
+                covered_from=B0 - timedelta(hours=1),
+                covered_before=B0 + timedelta(minutes=30),
+            ),
+        )
+        self.assertEqual(_run(ready_payload, ctx), "empty_ready")
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.READY)
+        self.assertEqual(state.changes_cursor, "cur-empty-ready")
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 0)
+
+    def test_readmission_pending_then_first_collection_imports_only_latest(
+        self,
+    ) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="1002", admission_datetime=B0
+        )
+        ctx = _ctx_for(patient)
+        old_cov = _snap(
+            "1002",
+            changes_cursor="cur-stale",
+            meta=make_meta_payload(
+                record="1002",
+                data_state="available",
+                covered_from=B0 - timedelta(days=10),
+                covered_before=B0 - timedelta(days=1),
+            ),
+        )
+        self.assertEqual(_run(old_cov, ctx), "pending_coverage")
+        r1, r2, r3 = (
+            B0 + timedelta(hours=1),
+            B0 + timedelta(hours=2),
+            B0 + timedelta(hours=3),
+        )
+        multi = _snap(
+            "1002",
+            [
+                _rev("1002", "E1", "1", r1),
+                _rev("1002", "E2", "2", r2),
+                _rev("1002", "E3", "3", r3),
+            ],
+            changes_cursor="cur-after-first",
+        )
+        self.assertEqual(_run(multi, ctx), "imported")
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 1)
+        self.assertEqual(LaboratoryRelease.objects.get(patient=patient).released_at, r3)
+
+    def test_eligible_results_imported_despite_uninitialized_or_census_absence(
+        self,
+    ) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="1003", admission_datetime=B0
+        )
+        payload = _snap(
+            "1003",
+            [_rev("1003", "Creatinina", "0.9", B0 + timedelta(hours=1))],
+            changes_cursor="cur-uninit-with-data",
+            meta=make_meta_payload(
+                record="1003",
+                data_state="uninitialized",
+                eligible_for_collection=False,
+                current_admission_ready=False,
+                admission_id=str(uuid.uuid4()),
+            ),
+        )
+        self.assertEqual(_run(payload, _ctx_for(patient)), "imported")
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 1)
+
+    def test_503_cursor_signing_unavailable_aborts_batch_globally(self) -> None:
+        make_admitted_patient(self.doctor, record_number="2001")
+        make_admitted_patient(self.doctor, record_number="2002")
+        transport = FakeHttpTransport(
+            lambda *_: err_response("cursor_signing_unavailable", status_code=503)
+        )
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=transport, sleep_fn=lambda _: None
+        )
+        with self.assertRaises(LabCursorSigningUnavailableError):
+            bootstrap_selected_inpatients(client)
+        self.assertEqual(len(transport.calls), 1)
+
+
+class BootstrapContextRevalidationTests(TestCase):
+    doctor: EqmdCustomUser
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("ctx-doctor")
+
+    def test_discharge_in_flight_cancels_write_and_preserves_state(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="3001", admission_datetime=B0
+        )
+        ctx = select_inpatient_contexts(patient_id=patient.pk).selected[0]
+
+        def discharge_during_http(*_: object) -> HttpResponse:
+            patient.discharge_patient(
+                discharge_datetime=B0 + timedelta(hours=5),
+                discharge_type=PatientAdmission.DischargeType.MEDICAL,
+                user=self.doctor,
+            )
+            return json_response(
+                _snap("3001", [_rev("3001", "PCR", "12", B0 + timedelta(hours=2))])
+            )
+
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(discharge_during_http)
+        )
+        self.assertEqual(
+            bootstrap_patient_context(client, ctx).status, "context_changed"
+        )
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 0)
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertIsNone(state.changes_cursor)
+
+    def test_b_change_in_flight_cancels_write(self) -> None:
+        patient, adm1 = make_admitted_patient(
+            self.doctor, record_number="4000", admission_datetime=B0
+        )
+        ctx = select_inpatient_contexts(patient_id=patient.pk).selected[0]
+
+        def change_b_in_flight(*_: object) -> HttpResponse:
+            PatientAdmission.objects.filter(pk=adm1.pk).update(
+                admission_datetime=B0 + timedelta(minutes=10)
+            )
+            return json_response(
+                _snap("4000", [_rev("4000", "HbX", "9", B0 + timedelta(hours=5))])
+            )
+
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(change_b_in_flight)
+        )
+        self.assertEqual(
+            bootstrap_patient_context(client, ctx).status, "context_changed"
+        )
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 0)
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertIsNone(state.changes_cursor)
+
+    def test_new_contexts_and_status_resume_preserve_prior_cards(self) -> None:
+        patient, adm1 = make_admitted_patient(
+            self.doctor, record_number="4001", admission_datetime=B0
+        )
+        p1 = _snap(
+            "4001",
+            [_rev("4001", "Hb1", "10", B0 + timedelta(hours=3))],
+            changes_cursor="c1",
+        )
+        self.assertEqual(_run(p1, _ctx_for(patient)), "imported")
+
+        patient.status = Patient.Status.OUTPATIENT
+        patient.save(update_fields=["status", "updated_at"])
+        patient.status = Patient.Status.INPATIENT
+        patient.save(update_fields=["status", "updated_at"])
+        self.assertEqual(_run(p1, _ctx_for(patient)), "already_ready")
+
+        b_alt = B0 + timedelta(minutes=10)
+        adm1.admission_datetime = b_alt
+        adm1.save(update_fields=["admission_datetime", "updated_at"])
+        p2 = _snap(
+            "4001",
+            [_rev("4001", "Hb2", "11", b_alt + timedelta(hours=6))],
+            changes_cursor="c2",
+        )
+        self.assertEqual(_run(p2, _ctx_for(patient)), "imported")
+
+        patient.update_current_record_number("4002", self.doctor, reason="correção")
+        p3 = _snap(
+            "4002",
+            [_rev("4002", "Hb3", "12", b_alt + timedelta(hours=9))],
+            changes_cursor="c3",
+        )
+        self.assertEqual(_run(p3, _ctx_for(patient)), "imported")
+        self.assertEqual(LaboratorySyncState.objects.filter(patient=patient).count(), 3)
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 3)
+        self.assertEqual(
+            LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 3
+        )

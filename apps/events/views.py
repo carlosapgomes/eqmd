@@ -308,6 +308,9 @@ class PatientEventsTimelineView(ListView):
         tag_audit_presentation.attach_tag_audit_presentations(
             events, viewer=self.request.user
         )
+        from apps.labresults.services.presentation import attach_lab_presentation
+
+        attach_lab_presentation(events)
 
         # Pre-calculate edit permissions for all events
         edit_permissions = {}
@@ -325,6 +328,11 @@ class PatientEventsTimelineView(ListView):
                 "excerpt": event.get_excerpt(150),
                 "tag_audit": event.get_tag_audit_presentation(),
                 "batch_info": batch_info_map.get(event.pk),
+                "lab_copy_text": getattr(event, "lab_copy_text", ""),
+                "lab_items": getattr(event, "lab_items", []),
+                "is_laboratory_release": getattr(
+                    event, "is_laboratory_release", False
+                ),
             }
 
             # Add PDF form duplicate permission for PDF form events

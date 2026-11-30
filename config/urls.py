@@ -54,6 +54,7 @@ urlpatterns = [
     path("profiles/", include("apps.accounts.urls", namespace="apps.accounts")),
     path("patients/", include("apps.patients.urls", namespace="patients")),
     path("events/", include("apps.events.urls", namespace="events")),
+    path("labresults/", include("apps.labresults.urls", namespace="labresults")),
     path("dailynotes/", include("apps.dailynotes.urls", namespace="dailynotes")),
     path("simplenotes/", include("apps.simplenotes.urls", namespace="simplenotes")),
     path("consentforms/", include("apps.consentforms.urls", namespace="consentforms")),

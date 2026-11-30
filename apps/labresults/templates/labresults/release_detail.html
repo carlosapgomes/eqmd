@@ -1,0 +1,41 @@
+{% extends "base_app.html" %}
+{% block title %}Resultados laboratoriais{% endblock %}
+{% block content %}
+<div class="container py-4">
+  <h1 class="h5">Resultados laboratoriais</h1>
+  <p class="text-muted">
+    <i class="bi bi-clock me-1" aria-hidden="true"></i>
+    {{ release.released_at|date:"d/m/Y H:i" }}
+    · Importado automaticamente pelo sistema
+    · Criado por <span>Sistema — Laboratório</span>
+  </p>
+  {% if release.last_content_update_at %}
+  <p class="mb-2">
+    <span class="badge bg-info text-dark">Atualizado em {{ release.last_content_update_at|date:"d/m/Y H:i" }}</span>
+  </p>
+  {% endif %}
+  <h2 class="h6 mt-4">Resultados atuais</h2>
+  <ul>
+    {% for result in results %}
+    <li>{{ result.current_name }}: <span style="white-space: pre-wrap;">{{ result.current_value }}</span></li>
+    {% endfor %}
+  </ul>
+  <h2 class="h6 mt-4">Histórico de revisões observadas</h2>
+  {% for result in results %}
+  <h3 class="h6">{{ result.current_name }}</h3>
+  <ul>
+    {% for revision in result.revisions.all %}
+    <li>
+      Revisão {{ revision.revision }}
+      {% if forloop.last %}<span class="badge bg-primary-subtle text-primary-emphasis">(atual)</span>{% else %}<span class="badge bg-secondary-subtle text-secondary-emphasis">(anterior)</span>{% endif %}:
+      {{ revision.name }}: <span style="white-space: pre-wrap;">{{ revision.value }}</span>
+      · publicada em {% if revision.published_at %}{{ revision.published_at|date:"d/m/Y H:i" }}{% else %}não informada{% endif %}
+      · importada em {{ revision.imported_at|date:"d/m/Y H:i" }}
+      · por {{ revision.actor.get_full_name }}
+      · liberação {{ release.released_at|date:"d/m/Y H:i" }}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endfor %}
+</div>
+{% endblock %}

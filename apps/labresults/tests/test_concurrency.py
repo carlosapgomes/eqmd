@@ -1,0 +1,214 @@
+"""R6: real PostgreSQL concurrency and in-flight context-change tests."""
+
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+from django.db import connections
+from django.test import TransactionTestCase
+
+from apps.accounts.models import EqmdCustomUser
+from apps.labresults.contracts import (
+    HgproxyClientConfig,
+    HttpResponse,
+    SelectedPatientContext,
+)
+from apps.labresults.models import (
+    LaboratoryRelease,
+    LaboratoryReleaseEvent,
+    LaboratoryResult,
+    LaboratoryResultRevision,
+    LaboratorySyncState,
+)
+from apps.labresults.services.bootstrap import bootstrap_patient_context
+from apps.labresults.services.client import HgproxyLaboratoryClient
+from apps.labresults.services.incremental import sync_patient_context_incremental
+from apps.labresults.services.selection import select_inpatient_contexts
+from apps.labresults.tests.helpers import (
+    FakeHttpTransport,
+    json_response,
+    make_admitted_patient,
+    make_feed_change,
+    make_feed_payload,
+    make_user,
+)
+from apps.labresults.tests.helpers import rev_item as _rev
+from apps.labresults.tests.helpers import snap_page as _snap
+from apps.patients.models import Patient, PatientAdmission
+
+CONFIG = HgproxyClientConfig(
+    base_url="https://hgproxy.internal",
+    api_key="test-key",
+    attempts=1,
+    max_pages_per_patient=20,
+)
+B0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+
+class IncrementalConcurrencyTests(TransactionTestCase):
+    doctor: EqmdCustomUser
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.doctor = make_user("conc-doctor")
+
+    def _ctx(self, patient: Patient) -> SelectedPatientContext:
+        return select_inpatient_contexts(patient_id=patient.pk).selected[0]
+
+    def test_concurrent_consumers_on_same_ready_state_never_duplicate(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00701", admission_datetime=B0
+        )
+        r_boot, rid = B0 + timedelta(hours=2), uuid.uuid4()
+        ctx = self._ctx(patient)
+        boot_client = HgproxyLaboratoryClient(
+            CONFIG,
+            transport=FakeHttpTransport(
+                lambda *_: json_response(
+                    _snap(
+                        "00701",
+                        [_rev("00701", "Hb", "12.0", r_boot, rid)],
+                        changes_cursor="c-0",
+                    )
+                )
+            ),
+        )
+        self.assertEqual(bootstrap_patient_context(boot_client, ctx).status, "imported")
+
+        barrier = threading.Barrier(2, timeout=10)
+        feed = make_feed_payload(
+            record="00701",
+            has_more=False,
+            next_cursor="c-1",
+            changes=[
+                make_feed_change(
+                    record="00701",
+                    sequence=5,
+                    change_type="updated",
+                    exam_name="Hb",
+                    value_text="13.4",
+                    released_at=r_boot,
+                    revision=2,
+                    result_id=rid,
+                )
+            ],
+        )
+
+        def worker() -> str:
+            connections.close_all()
+            try:
+
+                def responder(*_: object) -> HttpResponse:
+                    barrier.wait()
+                    return json_response(feed)
+
+                client = HgproxyLaboratoryClient(
+                    CONFIG, transport=FakeHttpTransport(responder)
+                )
+                return sync_patient_context_incremental(client, ctx).status
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(worker)
+            f2 = pool.submit(worker)
+            outcomes = sorted([f1.result(timeout=15), f2.result(timeout=15)])
+
+        self.assertEqual(outcomes, ["concurrency_conflict", "updated"])
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 1)
+        self.assertEqual(
+            LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 1
+        )
+        self.assertEqual(LaboratoryResult.objects.count(), 1)
+        self.assertEqual(LaboratoryResultRevision.objects.count(), 2)
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.changes_cursor, "c-1")
+        self.assertEqual(state.generation, 3)
+
+    def test_in_flight_discharge_during_incremental_fetch_cancels_commit(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00702", admission_datetime=B0
+        )
+        r_boot, rid = B0 + timedelta(hours=2), uuid.uuid4()
+        ctx = self._ctx(patient)
+        boot_client = HgproxyLaboratoryClient(
+            CONFIG,
+            transport=FakeHttpTransport(
+                lambda *_: json_response(
+                    _snap(
+                        "00702",
+                        [_rev("00702", "Ureia", "30", r_boot, rid)],
+                        changes_cursor="c-0",
+                    )
+                )
+            ),
+        )
+        bootstrap_patient_context(boot_client, ctx)
+
+        entered_http = threading.Event()
+        discharge_done = threading.Event()
+
+        def responder(*_: object) -> HttpResponse:
+            entered_http.set()
+            if not discharge_done.wait(timeout=10):
+                raise TimeoutError("discharge thread did not complete")
+            return json_response(
+                make_feed_payload(
+                    record="00702",
+                    has_more=False,
+                    next_cursor="c-1",
+                    changes=[
+                        make_feed_change(
+                            record="00702",
+                            sequence=3,
+                            change_type="updated",
+                            exam_name="Ureia",
+                            value_text="45",
+                            released_at=r_boot,
+                            revision=2,
+                            result_id=rid,
+                        )
+                    ],
+                )
+            )
+
+        def sync_worker() -> str:
+            connections.close_all()
+            try:
+                client = HgproxyLaboratoryClient(
+                    CONFIG, transport=FakeHttpTransport(responder)
+                )
+                return sync_patient_context_incremental(client, ctx).status
+            finally:
+                connections.close_all()
+
+        def discharge_worker() -> None:
+            connections.close_all()
+            try:
+                if not entered_http.wait(timeout=10):
+                    raise TimeoutError("sync worker did not enter HTTP")
+                fresh_patient = Patient.objects.get(pk=patient.pk)
+                fresh_patient.discharge_patient(
+                    discharge_datetime=B0 + timedelta(hours=6),
+                    discharge_type=PatientAdmission.DischargeType.MEDICAL,
+                    user=self.doctor,
+                )
+            finally:
+                discharge_done.set()
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_sync = pool.submit(sync_worker)
+            f_dis = pool.submit(discharge_worker)
+            f_dis.result(timeout=15)
+            status = f_sync.result(timeout=15)
+
+        self.assertEqual(status, "context_changed")
+        self.assertEqual(
+            LaboratoryResult.objects.get(external_result_id=rid).current_value, "30"
+        )
+        self.assertEqual(LaboratoryResultRevision.objects.count(), 1)
+        self.assertEqual(
+            LaboratorySyncState.objects.get(patient=patient).changes_cursor, "c-0"
+        )
