@@ -27,6 +27,8 @@ services:
       - app
       - db
       - egress
+      # hgproxy API consumer network (laboratory results sync).
+      - integration
     volumes:
       - eqmd_media:/app/media
       - eqmd_logs:/app/logs
@@ -180,6 +182,11 @@ networks:
   egress:
     external: true
     name: ${EQMD_NET_EGRESS:?EQMD_NET_EGRESS is required}
+  # Consumer peer network of the hgproxy API (laboratory results
+  # sync): internal-only bridge owned by the hgproxy-prod project.
+  integration:
+    external: true
+    name: ${EQMD_NET_INTEGRATION:?EQMD_NET_INTEGRATION is required}
 
 volumes:
   eqmd_media:
