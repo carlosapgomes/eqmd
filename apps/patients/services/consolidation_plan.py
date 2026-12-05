@@ -15,7 +15,7 @@ from django.core.exceptions import ValidationError
 
 from apps.patients.models import PatientRecordNumber
 from apps.patients.services.patient_identity import RecordNumberCollisionGroup
-from apps.patients.validators import validate_record_number_format
+from apps.patients.validators import validate_trusted_record_number
 
 # Plan action vocabulary (parse-level contract).
 ACTION_VOID = "void"
@@ -123,7 +123,7 @@ def _parse_plan_action(raw: object) -> PlanAction:
     if action == ACTION_RENUMBER:
         _require_non_empty_str(new_number, "renumber new_record_number")
         try:
-            validate_record_number_format(new_number)
+            validate_trusted_record_number(new_number)
         except ValidationError as exc:
             raise ConsolidationPlanError(
                 f"renumber for assignment {assignment_id} targets an invalid "
@@ -194,6 +194,11 @@ def _validate_action_reference(
 def _validate_action_targets_live_row(action: PlanAction, canonical: str) -> None:
     """Current rows renumber via the append flow; historical rows void."""
     assignment = PatientRecordNumber.objects.get(pk=action.assignment_id)
+    if assignment.invalidated_at is not None:
+        raise ConsolidationPlanError(
+            f"assignment {action.assignment_id} in '{canonical}' is invalidated; "
+            "stale plans must not operate on invalidated claims"
+        )
     if action.action == ACTION_RENUMBER and not assignment.is_current:
         raise ConsolidationPlanError(
             f"assignment {action.assignment_id} in '{canonical}' is historical; "

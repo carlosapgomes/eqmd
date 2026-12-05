@@ -12,6 +12,7 @@ from apps.labresults.contracts import (
     SelectionResult,
 )
 from apps.patients.models import Patient, PatientAdmission, PatientRecordNumber
+from apps.patients.services.record_identity.normalization import parse_record_number
 from apps.patients.services.temporary_record import is_temporary_record_number
 
 DISPLAY_SEPARATORS = frozenset(" .-/\t\u00a0")
@@ -37,25 +38,50 @@ def normalize_medical_record(raw: str | None) -> tuple[str | None, str | None]:
 def find_colliding_normalized_records(
     *, candidate_records: set[str] | None = None
 ) -> set[str]:
-    """Find normalized records owned by more than one retained local patient."""
+    """Find normalized records owned by >1 patient under D2 identity.
+
+    Only non-invalidated assignments reserve identity (leading-zero /
+    separator equivalence via ``parse_record_number``); the returned
+    values preserve each owner's transport zeros. Every nonempty cache
+    owner is retained conservatively — including orphan or divergent
+    caches — even when an invalidated historical claim of the same
+    patient shares the identity; no cache owner is silently dropped
+    or repaired here.
+    """
+    candidate_identities: set[str] | None = None
+    if candidate_records is not None:
+        candidate_identities = {
+            parse_record_number(value).identity_key for value in candidate_records
+        }
     owners: dict[str, set[UUID]] = defaultdict(set)
-    for patient_id, raw_record in PatientRecordNumber.objects.values_list(
-        "patient_id", "record_number"
-    ):
+    normalized_by_identity: dict[str, set[str]] = defaultdict(set)
+    for patient_id, raw_record in PatientRecordNumber.objects.filter(
+        invalidated_at__isnull=True
+    ).values_list("patient_id", "record_number"):
         normalized, _ = normalize_medical_record(raw_record)
-        if normalized is not None and (
-            candidate_records is None or normalized in candidate_records
-        ):
-            owners[normalized].add(patient_id)
+        if normalized is None:
+            continue
+        identity = parse_record_number(raw_record).identity_key
+        if candidate_identities is not None and identity not in candidate_identities:
+            continue
+        owners[identity].add(patient_id)
+        normalized_by_identity[identity].add(normalized)
     for patient_id, raw_record in Patient.all_objects.exclude(
         current_record_number=""
     ).values_list("id", "current_record_number"):
         normalized, _ = normalize_medical_record(raw_record)
-        if normalized is not None and (
-            candidate_records is None or normalized in candidate_records
-        ):
-            owners[normalized].add(patient_id)
-    return {record for record, patient_ids in owners.items() if len(patient_ids) > 1}
+        if normalized is None:
+            continue
+        identity = parse_record_number(raw_record).identity_key
+        if candidate_identities is not None and identity not in candidate_identities:
+            continue
+        owners[identity].add(patient_id)
+        normalized_by_identity[identity].add(normalized)
+    colliding: set[str] = set()
+    for identity, patient_ids in owners.items():
+        if len(patient_ids) > 1:
+            colliding.update(normalized_by_identity[identity])
+    return colliding
 
 
 def _resolve_active_admission(
@@ -88,7 +114,29 @@ def validate_patient_context(
     """Validate that a local patient is an eligible inpatient with record & B."""
     if patient.is_deleted or patient.status != Patient.Status.INPATIENT:
         return None, "not_inpatient"
-    raw_record = patient.get_current_record_number()
+    # Resolve an actual valid/coherent current assignment; never fall
+    # back to the denormalized cache or an alias when it is missing,
+    # invalidated, or divergent (D8).
+    current_assignment = (
+        PatientRecordNumber.objects.filter(
+            patient_id=patient.pk, is_current=True, invalidated_at__isnull=True
+        )
+        .order_by("-effective_date", "-created_at")
+        .first()
+    )
+    if current_assignment is None:
+        return None, "missing_record"
+    cache_value = (
+        Patient.all_objects.filter(pk=patient.pk)
+        .values_list("current_record_number", flat=True)
+        .first()
+        or ""
+    )
+    if cache_value and parse_record_number(cache_value).identity_key != parse_record_number(
+        current_assignment.record_number
+    ).identity_key:
+        return None, "invalid_record"
+    raw_record = current_assignment.record_number
     normalized, record_err = normalize_medical_record(raw_record)
     if record_err is not None or normalized is None:
         return None, record_err or "invalid_record"

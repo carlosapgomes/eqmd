@@ -44,6 +44,52 @@ TEMPORARY_RECORD_NUMBER_MESSAGE = (
     "gerados pelo sistema."
 )
 
+# D4: new manual hospital numbers are digits only (3..50, at least one nonzero).
+RECORD_NUMBER_HELP_TEXT = (
+    "Informe somente os números do prontuário, incluindo o último dígito. "
+    "Não use a barra exibida pelo sistema do hospital. "
+    "Ex.: 1234567/8 → 12345678."
+)
+RECORD_NUMBER_DIGITS_MESSAGE = RECORD_NUMBER_HELP_TEXT
+RECORD_NUMBER_ALL_ZERO_MESSAGE = "O número do prontuário não pode conter apenas zeros."
+_TRIM_CHARS = " \t\r\n\u00a0"
+_NEW_HOSPITAL_PATTERN = re.compile(r"^[0-9]{3,50}$")
+
+
+def normalize_new_record_number(record_number):
+    """Return new managed input with only D2 external whitespace removed.
+
+    The D2 set is exactly space, tab, CR, LF and NBSP (mirroring
+    ``record_identity.normalization.TRIM_CHARS``). Unsupported or
+    internal whitespace is preserved here so validation rejects it;
+    leading zeros and every other character are untouched. Existing
+    stored values are never passed through this helper.
+    """
+    return (record_number or "").strip(_TRIM_CHARS)
+
+
+def validate_new_hospital_record_number(record_number):
+    """Validate a new manual hospital number (D4); TMP- message wins first."""
+    validate_permanent_record_number(record_number or "")
+    if not record_number:
+        raise ValidationError("Número do prontuário não pode estar vazio")
+    value = normalize_new_record_number(record_number)
+    if not _NEW_HOSPITAL_PATTERN.match(value):
+        raise ValidationError(RECORD_NUMBER_DIGITS_MESSAGE)
+    if not any(char != "0" for char in value):
+        raise ValidationError(RECORD_NUMBER_ALL_ZERO_MESSAGE)
+
+
+def validate_trusted_record_number(record_number):
+    """Validate a trusted renumber target: DUP- internal or D4 numeric."""
+    validate_permanent_record_number(record_number or "")
+    value = normalize_new_record_number(record_number)
+    if value.upper().startswith("DUP-"):
+        validate_record_number_format(value)
+        return
+    validate_new_hospital_record_number(record_number)
+
+
 
 def validate_permanent_record_number(record_number):
     """Reject manually typed numbers that use the reserved TMP- prefix.

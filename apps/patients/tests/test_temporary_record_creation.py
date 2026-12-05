@@ -115,7 +115,7 @@ class TemporaryRecordPatientFormTests(TestCase):
     def test_definitive_flow_is_preserved(self):
         """Without the checkbox, a typed number keeps the classic behavior"""
         data = self._base_data()
-        data["initial_record_number"] = "REC001"
+        data["initial_record_number"] = "100001"
 
         form = PatientForm(data)
         self.assertTrue(form.is_valid())
@@ -126,10 +126,10 @@ class TemporaryRecordPatientFormTests(TestCase):
         patient = form.save(commit=True)
 
         patient.refresh_from_db()
-        self.assertEqual(patient.current_record_number, "REC001")
+        self.assertEqual(patient.current_record_number, "100001")
 
         record = PatientRecordNumber.objects.get(patient=patient, is_current=True)
-        self.assertEqual(record.record_number, "REC001")
+        self.assertEqual(record.record_number, "100001")
         self.assertEqual(record.change_reason, "Número inicial do prontuário")
 
     def test_typed_number_is_ignored_when_temporary(self):
@@ -137,7 +137,7 @@ class TemporaryRecordPatientFormTests(TestCase):
         data = self._base_data()
         data["use_temporary_record"] = "on"
         data["temporary_record_reason"] = TEMPORARY_RECORD_REASON
-        data["initial_record_number"] = "REC001"
+        data["initial_record_number"] = "100001"
 
         form = PatientForm(data)
         self.assertTrue(form.is_valid())

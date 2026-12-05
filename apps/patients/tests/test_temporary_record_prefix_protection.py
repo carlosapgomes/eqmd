@@ -24,7 +24,7 @@ from .test_patient_record_constraint_database import (
 )
 
 TEMPORARY_NUMBER = "TMP-3F2A9C1B"
-DEFINITIVE_NUMBER = "REC999"
+DEFINITIVE_NUMBER = "999999"
 PREFIX_RESERVATION_MESSAGE = (
     "Números iniciados em TMP- são reservados para registros temporários "
     "gerados pelo sistema."

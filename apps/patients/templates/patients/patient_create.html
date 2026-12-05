@@ -157,6 +157,9 @@
                                     Número do Prontuário <span class="text-danger">*</span>
                                 </label>
                                 {{ form.initial_record_number }}
+                                {% if form.initial_record_number.help_text %}
+                                    <div class="form-text" id="initial-record-help">{{ form.initial_record_number.help_text }}</div>
+                                {% endif %}
                                 {% if form.initial_record_number.errors %}
                                     <div class="invalid-feedback d-block">
                                         {{ form.initial_record_number.errors.0 }}

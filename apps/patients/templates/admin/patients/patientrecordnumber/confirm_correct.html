@@ -1,0 +1,19 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<h1>Corrigir atribuição atual</h1>
+<p>Paciente: {{ record.patient.name }} &middot; Número atual: <code>{{ record.record_number }}</code></p>
+{% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+<form method="post">{% csrf_token %}
+  <label for="invalidation_reason">Motivo da correção (obrigatório)</label>
+  <textarea name="invalidation_reason" id="invalidation_reason" required rows="3"></textarea>
+  <fieldset>
+    <legend>Destino</legend>
+    <label><input type="radio" name="replacement_type" value="hospital" checked> Número hospitalar</label>
+    <input type="text" name="new_record_number" inputmode="numeric" placeholder="Somente números">
+    <label><input type="radio" name="replacement_type" value="duplicate"> Destino interno DUP- gerado pelo servidor</label>
+  </fieldset>
+  <p>A atribuição antiga será invalidada e uma substituta criada na mesma transação, com auditoria.</p>
+  <input type="submit" value="Confirmar correção">
+  <a href="../">Cancelar</a>
+</form>
+{% endblock %}

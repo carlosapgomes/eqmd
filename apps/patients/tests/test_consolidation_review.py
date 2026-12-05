@@ -70,9 +70,9 @@ class CollisionReviewTests(TestCase):
         self.assertIn("provável mesma pessoa", output)
         review = build_collision_review()
         by_canonical = {group.canonical: group for group in review}
-        rec100 = by_canonical["rec100"]
+        rec100 = by_canonical["legacy:rec100"]
         self.assertTrue(all(row.same_person_likely for row in rec100.rows))
-        rec300 = by_canonical["rec300"]
+        rec300 = by_canonical["legacy:rec300"]
         self.assertFalse(any(row.same_person_likely for row in rec300.rows))
 
     def test_show_patients_never_prints_cpf_or_cns(self):
@@ -117,7 +117,7 @@ class SkeletonTests(TestCase):
         document = self._emit()
         self.assertEqual(len(document["groups"]), 1)
         group = document["groups"][0]
-        self.assertEqual(group["canonical"], "rec700")
+        self.assertEqual(group["canonical"], "legacy:rec700")
         self.assertEqual(group["keep"], "PREENCHA")
         self.assertEqual(group["actions"], [])
         rows = group["context"]["rows"]

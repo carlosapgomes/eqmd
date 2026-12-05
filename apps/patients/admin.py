@@ -310,17 +310,21 @@ class TagAdmin(admin.ModelAdmin):
 
 @admin.register(PatientRecordNumber)
 class PatientRecordNumberAdmin(admin.ModelAdmin):
-    list_display = ('patient', 'record_number', 'is_current', 'effective_date', 'created_by')
-    list_filter = ('is_current', 'effective_date', 'created_at')
+    list_display = ('patient', 'record_number', 'is_current', 'change_kind', 'invalidated_at', 'effective_date', 'created_by')
+    list_filter = ('is_current', 'change_kind', 'invalidated_at', 'effective_date', 'created_at')
     search_fields = ('patient__name', 'record_number', 'previous_record_number')
-    readonly_fields = ('created_at', 'updated_at')
+    readonly_fields = ('created_at', 'updated_at', 'created_by', 'updated_by', 'change_kind', 'invalidated_at', 'invalidated_by', 'invalidation_reason')
 
     fieldsets = (
         ('Informações do Prontuário', {
             'fields': ('patient', 'record_number', 'is_current')
         }),
         ('Histórico de Mudanças', {
-            'fields': ('previous_record_number', 'change_reason', 'effective_date')
+            'fields': ('previous_record_number', 'change_reason', 'effective_date', 'change_kind')
+        }),
+        ('Invalidação', {
+            'fields': ('invalidated_at', 'invalidated_by', 'invalidation_reason'),
+            'classes': ('collapse',)
         }),
         ('Auditoria', {
             'fields': ('created_by', 'updated_by', 'created_at', 'updated_at'),
@@ -328,11 +332,44 @@ class PatientRecordNumberAdmin(admin.ModelAdmin):
         })
     )
 
+    def has_add_permission(self, request):
+        return False
+
+    def get_urls(self):
+        from .admin_record_numbers import correct_view, invalidate_view
+
+        urls = super().get_urls()
+        custom_urls = [
+            path(
+                '<path:object_id>/invalidate/',
+                self.admin_site.admin_view(invalidate_view),
+                name='patients_patientrecordnumber_invalidate',
+            ),
+            path(
+                '<path:object_id>/correct/',
+                self.admin_site.admin_view(correct_view),
+                name='patients_patientrecordnumber_correct',
+            ),
+        ]
+        return custom_urls + urls
+
+    def change_view(self, request, object_id, *args, **kwargs):
+        """Invalidated rows are fully read-only: ordinary GET/POST is 403."""
+        if object_id is not None:
+            record = PatientRecordNumber.objects.filter(pk=object_id).first()
+            if record is not None and record.invalidated_at is not None:
+                raise PermissionDenied(
+                    "Atribuição invalidada é somente-leitura."
+                )
+        return super().change_view(request, object_id, *args, **kwargs)
+
     def get_readonly_fields(self, request, obj=None):
-        """Freeze the assigned number on persisted assignments (R6)."""
+        """Freeze identity/current/actor fields against forged edits."""
         readonly = list(self.readonly_fields)
         if obj is not None:
-            readonly.append("record_number")
+            readonly.extend([
+                "patient", "record_number", "is_current", "previous_record_number",
+            ])
         return readonly
 
     def has_delete_permission(self, request, obj=None):
@@ -340,12 +377,26 @@ class PatientRecordNumberAdmin(admin.ModelAdmin):
         return False
 
     def save_model(self, request, obj, form, change):
-        if not change:  # If creating a new object
+        if change:
+            persisted = (
+                PatientRecordNumber.objects.filter(pk=obj.pk)
+                .values("created_by_id", "change_kind", "is_current", "record_number", "patient_id", "previous_record_number", "invalidated_at", "invalidated_by_id", "invalidation_reason")
+                .first()
+            )
+            if persisted:
+                obj.created_by_id = persisted["created_by_id"]
+                obj.change_kind = persisted["change_kind"]
+                obj.is_current = persisted["is_current"]
+                obj.record_number = persisted["record_number"]
+                obj.patient_id = persisted["patient_id"]
+                obj.previous_record_number = persisted["previous_record_number"]
+                obj.invalidated_at = persisted["invalidated_at"]
+                obj.invalidated_by_id = persisted["invalidated_by_id"]
+                obj.invalidation_reason = persisted["invalidation_reason"]
+            obj._change_reason = f"Admin change by {request.user.username}"
+        else:
             obj.created_by = request.user
         obj.updated_by = request.user
-        # Add change reason for admin modifications
-        if change:
-            obj._change_reason = f"Admin change by {request.user.username}"
         super().save_model(request, obj, form, change)
 
 

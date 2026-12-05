@@ -94,8 +94,10 @@
                 {% csrf_token %}
                 <input type="text" name="record_number" class="form-control"
                        style="max-width: 220px;" maxlength="50" required
-                       placeholder="Número definitivo (Ex: REC001)"
+                       inputmode="numeric" aria-describedby="regularize-record-help"
+                       placeholder="Número definitivo (Ex.: 12345678)"
                        aria-label="Número definitivo do prontuário">
+                <div class="form-text w-100" id="regularize-record-help">Informe somente os números do prontuário, incluindo o último dígito. Não use a barra exibida pelo sistema do hospital. Ex.: 1234567/8 → 12345678.</div>
                 <input type="text" name="change_reason" class="form-control"
                        style="max-width: 260px;" maxlength="200"
                        placeholder="Motivo (opcional)"

@@ -20,7 +20,6 @@ from apps.core.models.soft_delete import (
 from .validators import (
     validate_admission_datetime,
     validate_discharge_datetime,
-    validate_permanent_record_number,
     validate_record_number_format,
 )
 
@@ -649,10 +648,33 @@ class PatientRecordNumber(models.Model):
         verbose_name="Motivo da Alteração",
         help_text="Razão para a mudança do número do prontuário",
     )
+    change_kind = models.CharField(
+        max_length=32,
+        choices=[
+            ("legacy_unknown", "Desconhecida (legada)"),
+            ("initial", "Inicial"),
+            ("temporary_regularization", "Regularização de temporário"),
+            ("hospital_update", "Atualização hospitalar"),
+            ("error_correction", "Correção de erro"),
+        ],
+        default="legacy_unknown",
+        verbose_name="Classificação da Alteração",
+    )
     effective_date = models.DateTimeField(
         default=timezone.now,
         verbose_name="Data de Vigência",
         help_text="Data em que o número passou a ser válido",
+    )
+    invalidated_at = models.DateTimeField(
+        null=True, blank=True, verbose_name="Invalidada em"
+    )
+    invalidated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        verbose_name="Invalidada por",
+    )
+    invalidation_reason = models.TextField(
+        blank=True, default="", verbose_name="Motivo da Invalidação"
     )
 
     # Audit trail
@@ -681,11 +703,34 @@ class PatientRecordNumber(models.Model):
                 condition=models.Q(is_current=True),
                 name="unique_current_record_per_patient",
             ),
-            # Lifetime reservation (slice 004): the canonical number is unique
-            # across every retained row, whatever the patient or current state.
+            # Lifetime reservation: unique across every non-invalidated
+            # retained row, whatever the patient or current state (S3).
             models.UniqueConstraint(
                 Lower(Trim("record_number")),
                 name="unique_patient_record_number_lifetime",
+                condition=models.Q(invalidated_at__isnull=True),
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        invalidated_at__isnull=True,
+                        invalidated_by__isnull=True,
+                        invalidation_reason="",
+                    )
+                    | models.Q(
+                        invalidated_at__isnull=False,
+                        invalidated_by__isnull=False,
+                        invalidation_reason__regex=r"[^ \t\r\n\u00a0]",
+                    )
+                ),
+                name="patientrecordnumber_invalidation_coherent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(invalidated_at__isnull=True)
+                    | models.Q(is_current=False)
+                ),
+                name="patientrecordnumber_not_current_when_invalidated",
             ),
         ]
         indexes: ClassVar[list[models.Index]] = [
@@ -694,9 +739,13 @@ class PatientRecordNumber(models.Model):
             models.Index(fields=["effective_date"]),
         ]
 
-    def __str__(self):
+    def __str__(self) -> str:
         status = " (Atual)" if self.is_current else ""
-        return f"{self.patient.name} - {self.record_number}{status}"
+        try:
+            patient_name = self.patient.name
+        except Patient.DoesNotExist:
+            patient_name = str(self.patient_id)
+        return f"{patient_name} - {self.record_number}{status}"
 
     def clean(self):
         """Enhanced validation"""
@@ -705,6 +754,25 @@ class PatientRecordNumber(models.Model):
         # Validate record number format
         validate_record_number_format(self.record_number)
 
+        # Invalidation coherence (D1): all three fields or none, reason
+        # nonempty after the exact D2 trim set, never current.
+        from .services.record_identity.normalization import (
+            trim_record_identity_whitespace,
+        )
+
+        present = [
+            self.invalidated_at is not None,
+            self.invalidated_by_id is not None,
+            bool(self.invalidation_reason),
+        ]
+        if any(present) and not all(present):
+            raise ValidationError(
+                "Invalidação exige data, ator e motivo coerentes."
+            )
+        if all(present) and not trim_record_identity_whitespace(self.invalidation_reason):
+            raise ValidationError({"invalidation_reason": "Motivo da invalidação é obrigatório."})
+        if self.invalidated_at is not None and self.is_current:
+            raise ValidationError({"is_current": "Atribuição invalidada não pode ser atual."})
         # Validate effective date
         if self.effective_date and self.effective_date > timezone.now():
             raise ValidationError(
@@ -1308,7 +1376,7 @@ class Patient(SoftDeleteModel):
         )
 
     def update_current_record_number(
-        self, record_number, user, reason="", effective_date=None
+        self, record_number, user, reason="", effective_date=None, trusted_internal=False
     ):
         """Atomically replace the current record, preserving the old on failure.
 
@@ -1323,12 +1391,22 @@ class Patient(SoftDeleteModel):
         )
 
         # Format gate runs before any write so every programmatic caller
-        # (managed UI, consolidation executor, future imports) shares the
-        # same rule as forms and model clean().
-        validate_record_number_format(record_number)
-        # The TMP- prefix is reserved for server-generated temporaries;
-        # manual writes through this door must never set one.
-        validate_permanent_record_number(record_number)
+        # shares the same manual-entry rule as forms. Trusted internal
+        # destinations (consolidation DUP-) go through the trusted gate;
+        # TMP- precedence is preserved inside both validators.
+        from .validators import (
+            normalize_new_record_number,
+            validate_new_hospital_record_number,
+            validate_trusted_record_number,
+        )
+
+        # Normalize once: this exact value feeds validation, the
+        # canonical conflict recheck, persistence and the cache.
+        record_number = normalize_new_record_number(record_number)
+        if trusted_internal:
+            validate_trusted_record_number(record_number)
+        else:
+            validate_new_hospital_record_number(record_number)
 
         if effective_date is None:
             effective_date = timezone.now()
@@ -1351,11 +1429,14 @@ class Patient(SoftDeleteModel):
             current_record.is_current = False
             current_record.updated_by = user
             current_record.save()
+        from .services.record_identity.transitions import classify_new_assignment
+
         new_record = PatientRecordNumber.objects.create(
             patient=self,
             record_number=record_number,
             previous_record_number=previous_number,
             change_reason=reason,
+            change_kind=classify_new_assignment(previous_number),
             effective_date=effective_date,
             is_current=True,
             created_by=user,

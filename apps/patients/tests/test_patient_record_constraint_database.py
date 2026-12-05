@@ -16,7 +16,7 @@ from django.db import (
     connection,
     transaction,
 )
-from django.db.models import UniqueConstraint
+from django.db.models import Q, UniqueConstraint
 from django.db.models.functions import Lower, Trim
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
@@ -138,15 +138,15 @@ class LifetimeConstraintDatabaseTests(TestCase):
             _create_record(self.other, "rec800", self.user)
 
     def test_same_patient_repeat_is_rejected(self):
-        self.patient.update_current_record_number("REC810", self.user, "Initial")
+        self.patient.update_current_record_number("810810", self.user, "Initial")
         with self.assertRaises(IntegrityError), transaction.atomic():
-            _create_record(self.patient, "REC810", self.user)
+            _create_record(self.patient, "810810", self.user)
 
     def test_same_patient_historical_repeat_is_rejected(self):
-        self.patient.update_current_record_number("REC820", self.user, "Initial")
-        self.patient.update_current_record_number("REC821", self.user, "Transfer")
+        self.patient.update_current_record_number("820820", self.user, "Initial")
+        self.patient.update_current_record_number("820821", self.user, "Transfer")
         with self.assertRaises(IntegrityError), transaction.atomic():
-            _create_record(self.patient, "rec820", self.user, is_current=False)
+            _create_record(self.patient, "820820", self.user, is_current=False)
 
     def test_soft_deleted_owner_keeps_number_reserved(self):
         _create_record(self.patient, "REC830", self.user)
@@ -177,7 +177,7 @@ class RecordConstraintStateTests(TestCase):
         )
         self.assertIsNotNone(lifetime)
         assert isinstance(lifetime, UniqueConstraint)
-        self.assertIsNone(lifetime.condition)
+        self.assertEqual(lifetime.condition, Q(invalidated_at__isnull=True))
         self.assertFalse(lifetime.fields)
         expressions = " ".join(str(expression) for expression in lifetime.expressions)
         self.assertIn("Lower", expressions)
@@ -301,7 +301,7 @@ class DirtyRecordConstraintMigrationTests(TransactionTestCase):
                 cursor.execute(f'DROP INDEX "{CONSTRAINT_NAME}"')
 
     def _restore_clean_state(self) -> None:
-        """Remove the synthetic collision rows, then re-create the index."""
+        """Remove collision rows, then re-create the S3 partial index."""
         PatientRecordNumber.objects.filter(
             record_number__in=["SYN-777", " syn-777 "]
         ).delete()
@@ -311,7 +311,8 @@ class DirtyRecordConstraintMigrationTests(TransactionTestCase):
             cursor.execute(
                 f'CREATE UNIQUE INDEX "{CONSTRAINT_NAME}" '
                 f'ON "{PatientRecordNumber._meta.db_table}" '
-                "((LOWER(TRIM(record_number))))"
+                "((LOWER(TRIM(record_number)))) "
+                "WHERE invalidated_at IS NULL"
             )
 
     def _colliding_row_count(self) -> int:

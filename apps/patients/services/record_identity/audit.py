@@ -157,6 +157,7 @@ def _assignment_rows() -> list[dict]:
             "patient_id",
             "record_number",
             "is_current",
+            "invalidated_at",
             "audit_identity",
             "audit_kind",
         )
@@ -167,7 +168,7 @@ def _collision_groups(rows: list[dict]) -> list[CollisionGroup]:
     """Group non-voided rows by SQL identity where at least two rows share it."""
     by_identity: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
-        if row["audit_kind"] != KIND_VOIDED:
+        if row["audit_kind"] != KIND_VOIDED and row["invalidated_at"] is None:
             by_identity[row["audit_identity"]].append(row)
     groups = []
     for identity, members in sorted(by_identity.items()):
@@ -191,7 +192,7 @@ def _cache_inconsistencies(
     """Check every non-empty current cache against its current assignments."""
     current_by_patient: dict[UUID, list[dict]] = defaultdict(list)
     for row in rows:
-        if row["is_current"]:
+        if row["is_current"] and row["invalidated_at"] is None:
             current_by_patient[row["patient_id"]].append(row)
     findings = []
     patients = (
@@ -236,6 +237,9 @@ def build_audit_report(*, include_names: bool = False) -> AuditReport:
             kind=row["audit_kind"],
             identity_key=row["audit_identity"],
         )
+        if row["invalidated_at"] is not None:
+            report.invalidated_count += 1
+            continue
         if row["audit_kind"] == KIND_TEMPORARY:
             report.temporary_count += 1
         elif row["audit_kind"] == KIND_DUPLICATE:

@@ -28,6 +28,13 @@ Registros de decisões arquiteturais importantes do projeto.
 [adr-0002]: ADR-0002-deploy-application-level-duplicate-prevention-with-deferred-database-constraint.md
 [adr-0003]: ADR-0003-keep-duplicate-patients-separate-no-merge-tooling.md
 
+## ADRs propostas
+
+- [ADR-0007 — Identidade de prontuário e correção auditada de atribuições][adr-0007]
+  — _Proposed_
+
+[adr-0007]: ADR-0007-audited-patient-record-identity-corrections.md
+
 ## Como criar nova ADR
 
 1. Execute `python3 adr_generator.py --title "Sua decisão"`.

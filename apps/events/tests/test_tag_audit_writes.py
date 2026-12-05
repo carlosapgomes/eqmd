@@ -40,11 +40,7 @@ BEFORE = [
     ("patients", PATIENTS_LEAF),
     ("accounts", ACCOUNTS_LEAF),
 ]
-AFTER = [
-    ("events", EVENTS_BACKFILL),
-    ("patients", PATIENTS_LEAF),
-    ("accounts", ACCOUNTS_LEAF),
-]
+AFTER = "graph_leaves"  # restore full graph leaves after historical check
 
 
 def make_user(
@@ -590,10 +586,12 @@ class ConcurrentAssignmentTests(TransactionTestCase):
 class LegacyReferenceBackfillTests(TransactionTestCase):
     """R3: legacy backfill resolves only unambiguous snapshot identities."""
 
-    def migrate_to(self, targets: list[tuple[str, str]]) -> Any:
-        """Migrate the catalogue and event apps to the requested nodes."""
+    def migrate_to(self, targets) -> Any:
+        """Migrate to requested nodes, or full graph leaves when restoring."""
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
+        if targets == AFTER:
+            targets = executor.loader.graph.leaf_nodes()
         executor.migrate(targets)
         return executor.loader.project_state(targets).apps
 

@@ -1,0 +1,10 @@
+{% extends "admin/change_form.html" %}
+{% block after_field_sets %}
+{{ block.super }}
+{% if original and not original.invalidated_at %}
+<p>
+  <a href="{% url 'admin:patients_patientrecordnumber_invalidate' original.pk %}">Invalidar esta atribuição histórica</a> |
+  <a href="{% url 'admin:patients_patientrecordnumber_correct' original.pk %}">Corrigir atribuição atual</a>
+</p>
+{% endif %}
+{% endblock %}

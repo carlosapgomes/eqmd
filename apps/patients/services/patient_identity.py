@@ -16,9 +16,16 @@ from django.contrib.postgres.lookups import Unaccent
 from django.contrib.postgres.search import TrigramSimilarity
 from django.db import IntegrityError
 from django.db.models import Count, QuerySet
-from django.db.models.functions import Lower, Trim
+from django.db.models.functions import Lower
 
 from apps.patients.models import Patient, PatientRecordNumber
+from apps.patients.services.record_identity.expressions import (
+    record_identity_key_expression,
+)
+from apps.patients.services.record_identity.normalization import (
+    KIND_VOIDED,
+    parse_record_number,
+)
 from apps.patients.validators import (
     is_valid_cns,
     is_valid_cpf,
@@ -35,9 +42,9 @@ EVIDENCE_CNS = "cns"
 
 # Planned slice-004 functional constraint over Lower(Trim(record_number)).
 RECORD_CONSTRAINT_NAME = "unique_patient_record_number_lifetime"
-# Single-source canonical expression shared by lookup, discovery, and
+# Single-source S1 identity expression shared by lookup, discovery, and
 # grouping (the migration keeps its own serialized copy by design).
-CANONICAL_NUMBER_EXPRESSION = Lower(Trim("record_number"))
+CANONICAL_NUMBER_EXPRESSION = record_identity_key_expression()
 RECORD_NUMBER_CONFLICT_MESSAGE = (
     "Este número de prontuário já está reservado (atual ou histórico). "
     "Escolha um número diferente."
@@ -79,8 +86,8 @@ def normalize_name(name: str) -> str:
 
 
 def normalize_record_number(value: str) -> str:
-    """Trim external whitespace for canonical record-number comparison."""
-    return value.strip()
+    """Canonical S1 identity key for record-number comparison."""
+    return parse_record_number(value).identity_key
 
 
 def find_record_number_conflict(record_number: str) -> PatientRecordNumber | None:
@@ -90,14 +97,16 @@ def find_record_number_conflict(record_number: str) -> PatientRecordNumber | Non
     ``Lower(Trim(record_number))`` and covers current, historical, and
     soft-deleted-owner rows alike.
     """
-    canonical = normalize_record_number(record_number).lower()
-    if not canonical:
+    if not record_number or not record_number.strip():
+        return None
+    canonical = normalize_record_number(record_number)
+    if parse_record_number(record_number).kind == KIND_VOIDED:
         return None
     return (
         PatientRecordNumber.objects.annotate(
             canonical_number=CANONICAL_NUMBER_EXPRESSION,
         )
-        .filter(canonical_number=canonical)
+        .filter(canonical_number=canonical, invalidated_at__isnull=True)
         .first()
     )
 
@@ -149,6 +158,7 @@ def _colliding_canonicals() -> list[str]:
         PatientRecordNumber.objects.annotate(
             canonical_number=CANONICAL_NUMBER_EXPRESSION,
         )
+        .filter(invalidated_at__isnull=True)
         .values("canonical_number")
         .annotate(row_count=Count("id"))
         .filter(row_count__gt=1)
@@ -163,7 +173,7 @@ def _collision_group(canonical: str) -> RecordNumberCollisionGroup:
         PatientRecordNumber.objects.annotate(
             canonical_number=CANONICAL_NUMBER_EXPRESSION,
         )
-        .filter(canonical_number=canonical)
+        .filter(canonical_number=canonical, invalidated_at__isnull=True)
         .order_by("id")
         .values_list("id", "patient_id")
     )

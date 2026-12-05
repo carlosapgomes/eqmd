@@ -100,10 +100,101 @@ cases covered by `test_record_identity_audit`.
 - It does not prove that a future uniqueness constraint or correction
   workflow already exists.
 
+## S2: classified transitions and numeric entry
+
+- New assignments carry one `change_kind`: `initial` (definitive or
+  server-generated `TMP-`), `temporary_regularization` (previous current
+  was `TMP-`), or `hospital_update`. Existing rows are
+  `legacy_unknown`; no cause is inferred. `error_correction` is not
+  available in ordinary flows and cannot be set through the generic
+  admin or a normal record-change form.
+- New manual hospital numbers accept only 3..50 ASCII digits with at
+  least one nonzero digit. Slash, letters, internal separators,
+  Unicode digits, and all-zero values are rejected server-side on
+  creation, normal change, quick change/regularization, and the
+  managed update service. `TMP-` keeps its specific reserved-prefix
+  message, checked before the generic digits-only message. The help
+  text is: "Informe somente os números do prontuário, incluindo o
+  último dígito. Não use a barra exibida pelo sistema do hospital.
+  Ex.: 1234567/8 → 12345678." Editing metadata of a persisted legacy
+  assignment does not force its number to be reformatted.
+- Conflict checks and the exact record-number lookup use the S1
+  identity (legacy separators and leading zeros do not distinguish
+  hospital numbers; historical and soft-deleted rows still reserve).
+  The lookup accepts a slash in the path, returns 200 `found=false`
+  with no owner, 200 for one owner (preferring the current row when
+  that patient has several equivalent rows), and 409
+  `found=false` with `error=record_collision` and no patient list
+  when several valid owners remain. A `::voided::` marker never
+  resolves.
+- The generic Django admin cannot add a `PatientRecordNumber` for
+  anyone, and its edit form freezes patient, number, current flag,
+  previous number, classification, and actor fields. A persisted
+  historical row cannot be reactivated via the signal without
+  deactivating the real current row.
+- Trusted `DUP-` consolidation destinations and server-generated
+  `TMP-` values remain available through their controlled doors;
+  manual alphanumeric entry is not a bypass. Plans authored against
+  old canonical keys are refused as stale.
+
+## S3: audited admin invalidation and correction
+
+- Only an authenticated, active superuser can confirm either admin
+  operation (historical invalidation without a replacement, or current
+  correction with an atomic replacement). Ordinary staff permissions
+  never suffice; confirmation requires CSRF and a server-side reason
+  that is nonempty after D2 trimming. The generic admin add stays
+  closed, identity/classification/actor/invalidation fields are
+  read-only, and an invalidated row is fully read-only in ordinary
+  admin and clinical edit paths (HTTP 403, no edit link).
+- Invalidated rows preserve the original value, patient, and reason;
+  they carry coherent `invalidated_at`/`invalidated_by` (PROTECT)/
+  `invalidation_reason`, are never current, and no longer reserve the
+  number (partial textual reservation under the same constraint name).
+  Current correction creates the replacement (`error_correction`,
+  D4 hospital digits or a server-generated `DUP-` destination chosen
+  explicitly by the owner) and invalidates the old row in the same
+  transaction as its admin `LogEntry`; audit failure rolls back.
+  Repetition preserves the first decision; other claims are untouched
+  and remain for separate owner review.
+- Reservation, discovery, lookup, audit, and sync ignore only
+  explicitly invalidated rows; legitimate history and soft-deleted
+  owners still reserve. The sync resolves an actual valid current
+  assignment (never a cache fallback). Dry-run/preview makes no
+  durable changes. Invalidated rows appear as historical inventory
+  (badge "Atribuição invalidada por erro"), not actionable findings,
+  and their original events are preserved.
+- The S3 migration (`patients.0007_*`) installs a reverse guard as its
+  last forward operation: rollback first refuses while any
+  `invalidated_at` is recorded, before any schema removal.
+
+## S1-S3 operational release (first main release, no S4)
+
+The first operational release is a tagged `v*` cut of `main`
+containing S1-S3 only, without the S4 migration. On eon, deploy with
+the current `deploy/eon/upgrade.sh` runbook (backup first, gated
+additive migrations, ingestion and cron remain off). There is no
+rollout in this implementation slice and no operational command in
+this document was executed here.
+
+Owner procedure after that release:
+
+1. Run the read-only audit; review findings privately.
+2. Correct only assignments proven wrong, individually, in the admin
+   (historical invalidation or current correction as above).
+3. Re-run the audit and require no actionable findings before
+   relying on the S3 state. Orphan/divergent caches and unknown
+   formats require a separate owner decision; the auditor never
+   repairs them.
+4. S4 (canonical functional uniqueness) stays outside `main` and
+   outside this release until the owner confirms the S3 release is
+   deployed, sanitation is complete, and separately authorizes S4.
+   Only then is a second release with the S4 migration gate
+   published.
+
 ## Follow-up
 
 Findings require the owner's explicit decisions through a separate,
 approved procedure. Re-run the audit after any authorized correction
 and require a clean result before relying on canonical uniqueness.
-In S1 there are no invalidation columns yet, so the invalidated count
-is always zero; historical void markers are counted separately.
+Historical void markers are counted separately from invalidations.

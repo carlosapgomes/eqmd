@@ -60,6 +60,9 @@
                                     {% if record.is_current %}
                                         <span class="badge bg-primary">Atual</span>
                                     {% endif %}
+                                    {% if record.invalidated_at %}
+                                        <span class="badge bg-danger">Atribuição invalidada por erro</span>
+                                    {% endif %}
                                 </td>
                                 <td>{{ record.effective_date|date:"d/m/Y H:i" }}</td>
                                 <td>{{ record.change_reason|default:"-"|truncatechars:30 }}</td>
@@ -90,7 +93,9 @@
                     <div class="mb-3">
                         <label for="record_number" class="form-label">Novo Número</label>
                         <input type="text" class="form-control" name="record_number" required
-                               placeholder="Ex: REC001, 123456, etc." maxlength="50">
+                               inputmode="numeric" aria-describedby="quick-record-help"
+                               placeholder="Ex.: 12345678" maxlength="50">
+                        <div class="form-text" id="quick-record-help">Informe somente os números do prontuário, incluindo o último dígito. Não use a barra exibida pelo sistema do hospital. Ex.: 1234567/8 → 12345678.</div>
                     </div>
                     <div class="mb-3">
                         <label for="change_reason" class="form-label">Motivo da Alteração</label>

@@ -41,7 +41,7 @@ class TestReportModel(TestCase):
         )
         # Create a record number for the patient
         self.patient.update_current_record_number(
-            record_number="REC12345",
+            record_number="123450",
             user=self.user,
         )
         self.template = ReportTemplate.objects.create(

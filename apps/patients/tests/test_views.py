@@ -68,7 +68,7 @@ class PatientViewTests(TestCase):
                 "name": "New Patient",
                 "birthday": "1990-01-01",
                 "gender": Patient.GenderChoices.FEMALE,
-                "initial_record_number": "REC001",
+                "initial_record_number": "100001",
             },
         )
         self.assertEqual(Patient.objects.filter(name="New Patient").count(), 1)
@@ -76,7 +76,7 @@ class PatientViewTests(TestCase):
         # Verify gender was saved correctly
         new_patient = Patient.objects.get(name="New Patient")
         self.assertEqual(new_patient.gender, Patient.GenderChoices.FEMALE)
-        self.assertEqual(new_patient.current_record_number, "REC001")
+        self.assertEqual(new_patient.current_record_number, "100001")
 
     def test_patient_update_view(self):
         response = self.client.get(
@@ -110,7 +110,7 @@ class PatientViewTests(TestCase):
                 "name": "Record Number Patient",
                 "birthday": "1995-05-15",
                 "gender": Patient.GenderChoices.MALE,
-                "initial_record_number": "REC123",
+                "initial_record_number": "100123",
             },
         )
 
@@ -118,11 +118,11 @@ class PatientViewTests(TestCase):
             Patient.objects.filter(name="Record Number Patient").count(), 1
         )
         new_patient = Patient.objects.get(name="Record Number Patient")
-        self.assertEqual(new_patient.current_record_number, "REC123")
+        self.assertEqual(new_patient.current_record_number, "100123")
         self.assertEqual(PatientRecordNumber.objects.count(), initial_count + 1)
         record = PatientRecordNumber.objects.get(patient=new_patient)
         self.assertTrue(record.is_current)
-        self.assertEqual(record.record_number, "REC123")
+        self.assertEqual(record.record_number, "100123")
 
     def test_patient_update_ignores_initial_record_number(self):
         """Updating a patient with unexpected initial_record_number does not create/change record number"""
@@ -196,7 +196,7 @@ class PatientViewTests(TestCase):
                 "name": "Default Gender Patient",
                 "birthday": "1990-01-01",
                 "gender": Patient.GenderChoices.NOT_INFORMED,
-                "initial_record_number": "REC001",
+                "initial_record_number": "100001",
             },
         )
         self.assertEqual(
@@ -226,7 +226,7 @@ class PatientViewTests(TestCase):
                     # review, keeping this test focused on gender storage.
                     "birthday": f"1990-01-{i + 1:02d}",
                     "gender": gender,
-                    "initial_record_number": f"REC00{i + 1}",
+                    "initial_record_number": f"10000{i + 1}",
                 },
             )
 

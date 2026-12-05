@@ -211,7 +211,7 @@ urlpatterns = [
         name="api_patient_admissions",
     ),
     path(
-        "api/record-number/<str:record_number>/",
+        "api/record-number/<path:record_number>/",
         views.RecordNumberLookupAPIView.as_view(),
         name="api_record_number_lookup",
     ),

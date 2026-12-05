@@ -193,7 +193,7 @@ class CollisionDiscoveryTests(TestCase):
         _create_record(holder, " REC100 ", self.operator)
         _create_record(duplicate, "rec100", self.operator)
         groups = find_record_number_collision_groups()
-        self.assertEqual([group.canonical for group in groups], ["rec100"])
+        self.assertEqual([group.canonical for group in groups], ["legacy:rec100"])
         self.assertEqual(groups[0].row_count, 2)
 
     def test_discovery_detail_exposes_ids_only(self):
@@ -201,7 +201,7 @@ class CollisionDiscoveryTests(TestCase):
             self.operator, "REC100", error_is_current=False
         )
         group = find_record_number_collision_groups()[0]
-        self.assertEqual(group.canonical, "rec100")
+        self.assertEqual(group.canonical, "legacy:rec100")
         ids = [str(keep_row.pk), str(error_row.pk)]
         self.assertCountEqual(map(str, group.assignment_ids), ids)
         self.assertEqual((len(group.patient_ids), group.row_count), (2, 2))
@@ -227,12 +227,12 @@ class ConsolidationCommandAuditTests(PlanFileMixin, TestCase):
         self.assertIn(
             "1 canonical record-number collision group(s) involving 2 row(s)", output
         )
-        self.assertNotIn("rec100", output)
+        self.assertNotIn("legacy:rec100", output)
         self.assertNotIn(str(self.keep_row.pk), output)
 
     def test_show_records_prints_per_group_id_detail(self):
         output = _run_command(show_records=True)
-        self.assertIn("rec100", output)
+        self.assertIn("legacy:rec100", output)
         self.assertIn(str(self.keep_row.pk), output)
         self.assertIn(str(self.error_row.patient_id), output)
 
@@ -244,7 +244,7 @@ class ConsolidationCommandAuditTests(PlanFileMixin, TestCase):
             fiscal_number="52998224725",
             healthcard_number="92897695123",
         )
-        plan = _void_plan("rec100", self.keep_row, self.error_row)
+        plan = _void_plan("legacy:rec100", self.keep_row, self.error_row)
         outputs = [
             _run_command(),
             _run_command(show_records=True),
@@ -263,7 +263,7 @@ class VoidConsolidationTests(PlanFileMixin, TestCase):
         self.keep_row, self.error_row = _create_collision_pair(
             self.operator, "REC100", error_is_current=False
         )
-        self.plan = _void_plan("rec100", self.keep_row, self.error_row)
+        self.plan = _void_plan("legacy:rec100", self.keep_row, self.error_row)
 
     def test_void_marker_preserves_original_verbatim_with_plan_reference(self):
         self.execute_service_plan(self.plan, self.operator)
@@ -301,12 +301,12 @@ class RenumberConsolidationTests(PlanFileMixin, TestCase):
 
     def _renumber_payload(self, new_number: str) -> dict:
         action = [_renumber_action(self.error_row, new_number)]
-        return _plan([_group("rec100", self.keep_row, action)])
+        return _plan([_group("legacy:rec100", self.keep_row, action)])
 
     def test_renumber_appends_new_current_and_voids_old_row(self):
-        self.execute_service_plan(self._renumber_payload("REC900"), self.operator)
+        self.execute_service_plan(self._renumber_payload("900900"), self.operator)
         self.error_row.refresh_from_db()
-        new_row = PatientRecordNumber.objects.get(record_number="REC900")
+        new_row = PatientRecordNumber.objects.get(record_number="900900")
         self.assertTrue(new_row.is_current)
         self.assertEqual(new_row.previous_record_number, "rec100")
         self.assertFalse(self.error_row.is_current)
@@ -314,10 +314,10 @@ class RenumberConsolidationTests(PlanFileMixin, TestCase):
         self.assertEqual(self.error_row.record_number, marker)
 
     def test_renumber_syncs_denormalized_field_and_records_audit(self):
-        self.execute_service_plan(self._renumber_payload("REC900"), self.operator)
-        new_row = PatientRecordNumber.objects.get(record_number="REC900")
+        self.execute_service_plan(self._renumber_payload("900900"), self.operator)
+        new_row = PatientRecordNumber.objects.get(record_number="900900")
         self.error_row.patient.refresh_from_db()
-        self.assertEqual(self.error_row.patient.current_record_number, "REC900")
+        self.assertEqual(self.error_row.patient.current_record_number, "900900")
         self.assertEqual(new_row.created_by, self.operator)
         self.assertEqual(new_row.change_reason, f"{RATIONALE} [plan: {PLAN_REF}]")
 
@@ -332,17 +332,17 @@ class PlanValidationRefusalTests(PlanFileMixin, TestCase):
         )
 
     def test_unknown_canonical_group_is_refused_without_mutation(self):
-        plan = _void_plan("rec100", self.keep_row, self.error_row)
-        plan["groups"][0]["canonical"] = "rec999"
+        plan = _void_plan("legacy:rec100", self.keep_row, self.error_row)
+        plan["groups"][0]["canonical"] = "legacy:rec999"
         self.assertRunRefused(plan, self.operator, "have no live collision group")
 
     def test_incomplete_coverage_is_refused_without_mutation(self):
         _create_collision_pair(self.operator, "REC300", False)
-        plan = _void_plan("rec100", self.keep_row, self.error_row)
+        plan = _void_plan("legacy:rec100", self.keep_row, self.error_row)
         self.assertRunRefused(plan, self.operator, "are missing from the plan")
 
     def test_stale_assignment_reference_is_refused_without_mutation(self):
-        plan = _void_plan("rec100", self.keep_row, self.error_row)
+        plan = _void_plan("legacy:rec100", self.keep_row, self.error_row)
         plan["groups"][0]["actions"][0]["assignment"] = str(uuid.uuid4())
         self.assertRunRefused(plan, self.operator, "no longer matches live group")
 
@@ -351,14 +351,14 @@ class PlanValidationRefusalTests(PlanFileMixin, TestCase):
             self.operator, "REC500", error_is_current=True
         )
         plan = _two_group_plan(
-            _group("rec100", self.keep_row, [_void_action(self.error_row)]),
-            _group("rec500", current_keep, [_void_action(current_error)]),
+            _group("legacy:rec100", self.keep_row, [_void_action(self.error_row)]),
+            _group("legacy:rec500", current_keep, [_void_action(current_error)]),
         )
         self.assertRunRefused(plan, self.operator, "is the patient's current number")
 
     def test_renumber_on_historical_row_is_refused(self):
-        action = [_renumber_action(self.error_row, "REC900")]
-        plan = _plan([_group("rec100", self.keep_row, action)])
+        action = [_renumber_action(self.error_row, "900900")]
+        plan = _plan([_group("legacy:rec100", self.keep_row, action)])
         self.assertRunRefused(plan, self.operator, "is historical")
 
     def test_renumber_to_placeholder_target_is_refused(self):
@@ -368,8 +368,8 @@ class PlanValidationRefusalTests(PlanFileMixin, TestCase):
         )
         action = [_renumber_action(current_error, "---")]
         plan = _two_group_plan(
-            _group("rec100", self.keep_row, [_void_action(self.error_row)]),
-            _group("rec600", current_keep, action),
+            _group("legacy:rec100", self.keep_row, [_void_action(self.error_row)]),
+            _group("legacy:rec600", current_keep, action),
         )
         self.assertRunRefused(
             plan, self.operator, "targets an invalid record number"
@@ -381,13 +381,13 @@ class PlanValidationRefusalTests(PlanFileMixin, TestCase):
             self.operator, "REC700", error_is_current=True
         )
         action = [_renumber_action(current_error, "___")]
-        plan = _plan([_group("rec700", current_keep, action)])
+        plan = _plan([_group("legacy:rec700", current_keep, action)])
         self.assertRunRefused(
             plan, self.operator, f"assignment {current_error.pk}"
         )
 
     def test_execute_requires_an_explicit_operator_user(self):
-        plan = _void_plan("rec100", self.keep_row, self.error_row)
+        plan = _void_plan("legacy:rec100", self.keep_row, self.error_row)
         self.assertRunRefused(plan, None, "--user", execute=True)
 
 
@@ -400,7 +400,7 @@ class PostCheckRollbackTests(PlanFileMixin, TestCase):
         _create_collision_pair(operator, "REC300", False)
         before = _assignment_snapshot()
         with self.assertRaises(_consolidation_service().ResidualCollisionError):
-            self.execute_service_plan(_void_plan("rec100", keep_a, error_a), operator)
+            self.execute_service_plan(_void_plan("legacy:rec100", keep_a, error_a), operator)
         self.assertEqual(_assignment_snapshot(), before)
 
 
@@ -412,8 +412,8 @@ class ExecuteCommandTests(PlanFileMixin, TestCase):
         keep_a, error_a = _create_collision_pair(operator, "REC100", False)
         keep_b, error_b = _create_collision_pair(operator, "REC300", False)
         plan = _two_group_plan(
-            _group("rec100", keep_a, [_void_action(error_a)]),
-            _group("rec300", keep_b, [_void_action(error_b)]),
+            _group("legacy:rec100", keep_a, [_void_action(error_a)]),
+            _group("legacy:rec300", keep_b, [_void_action(error_b)]),
         )
         output = self.run_plan(plan, operator, execute=True)
         self.assertIn(f"executed plan '{PLAN_REF}'", output)
@@ -428,8 +428,8 @@ class ExecuteCommandTests(PlanFileMixin, TestCase):
         keeper, historical, current_error = _create_collision_rows(
             operator, "REC700", [False, True]
         )
-        actions = [_void_action(historical), _renumber_action(current_error, "REC910")]
-        plan = _plan([_group("rec700", keeper, actions)])
+        actions = [_void_action(historical), _renumber_action(current_error, "910910")]
+        plan = _plan([_group("legacy:rec700", keeper, actions)])
         output = self.run_plan(plan, operator, execute=True)
         self.assertIn("0 collision group(s) remaining", output)
         summary = summarize_record_number_collisions()
@@ -446,7 +446,7 @@ class ExecuteCommandTests(PlanFileMixin, TestCase):
     def test_execute_supports_eighteen_char_originals_via_widened_column(self):
         operator = _create_operator("wide-op")
         keeper, stale = _create_collision_rows(operator, "SINT-2026-0000ABCD", [False])
-        plan = _void_plan("sint-2026-0000abcd", keeper, stale)
+        plan = _void_plan("legacy:sint-2026-0000abcd", keeper, stale)
         self.run_plan(plan, operator, execute=True)
         stale.refresh_from_db()
         self.assertEqual(summarize_record_number_collisions().group_count, 0)
@@ -462,8 +462,8 @@ class DryRunCommandTests(PlanFileMixin, TestCase):
         keep_a, error_a = _create_collision_pair(operator, "REC100", False)
         keep_b, error_b = _create_collision_pair(operator, "REC300", True)
         plan = _two_group_plan(
-            _group("rec100", keep_a, [_void_action(error_a)]),
-            _group("rec300", keep_b, [_renumber_action(error_b, "REC900")]),
+            _group("legacy:rec100", keep_a, [_void_action(error_a)]),
+            _group("legacy:rec300", keep_b, [_renumber_action(error_b, "900900")]),
         )
         before = _assignment_snapshot()
         output = self.run_plan(plan, operator, dry_run=True)

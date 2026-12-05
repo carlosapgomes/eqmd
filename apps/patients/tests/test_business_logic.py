@@ -28,11 +28,11 @@ class PatientBusinessLogicTests(TestCase):
     def test_update_record_number_creates_history(self):
         """Test that updating record number creates proper history"""
         # Set initial record number
-        self.patient.update_current_record_number("REC001", self.user, "Initial setup")
+        self.patient.update_current_record_number("100001", self.user, "Initial setup")
 
         # Update to new record number
         self.patient.update_current_record_number(
-            "REC002", self.user, "Hospital transfer"
+            "100002", self.user, "Hospital transfer"
         )
 
         # Check history
@@ -42,11 +42,11 @@ class PatientBusinessLogicTests(TestCase):
         current_record = records.first()
         old_record = records.last()
 
-        self.assertEqual(current_record.record_number, "REC002")
+        self.assertEqual(current_record.record_number, "100002")
         self.assertTrue(current_record.is_current)
-        self.assertEqual(current_record.previous_record_number, "REC001")
+        self.assertEqual(current_record.previous_record_number, "100001")
 
-        self.assertEqual(old_record.record_number, "REC001")
+        self.assertEqual(old_record.record_number, "100001")
         self.assertFalse(old_record.is_current)
 
     def test_admit_discharge_cycle(self):
@@ -114,7 +114,7 @@ class PatientBusinessLogicTests(TestCase):
     def test_denormalized_field_consistency(self):
         """Test that denormalized fields stay consistent"""
         # Create multiple admissions and record changes
-        self.patient.update_current_record_number("REC001", self.user)
+        self.patient.update_current_record_number("100001", self.user)
 
         # First admission
         _admission1 = self.patient.admit_patient(
@@ -142,7 +142,7 @@ class PatientBusinessLogicTests(TestCase):
             self.patient.total_inpatient_days, 5
         )  # First admission was 5 days
         self.assertEqual(self.patient.current_admission_id, admission2.id)
-        self.assertEqual(self.patient.current_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100001")
 
     def test_cannot_discharge_non_admitted_patient(self):
         """Test that cannot discharge patient who is not admitted"""
@@ -184,7 +184,7 @@ class PatientBusinessLogicTests(TestCase):
     def test_refresh_denormalized_fields(self):
         """Test that refresh_denormalized_fields works correctly"""
         # Create data
-        self.patient.update_current_record_number("REC001", self.user)
+        self.patient.update_current_record_number("100001", self.user)
         admission = self.patient.admit_patient(
             admission_datetime=timezone.now() - timedelta(days=3),
             admission_type=PatientAdmission.AdmissionType.EMERGENCY,
@@ -205,7 +205,7 @@ class PatientBusinessLogicTests(TestCase):
         self.patient.refresh_from_db()
         self.patient.refresh_denormalized_fields()
 
-        self.assertEqual(self.patient.current_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100001")
         self.assertEqual(self.patient.total_admissions_count, 1)
         self.assertEqual(self.patient.current_admission_id, admission.id)
         self.assertEqual(self.patient.status, Patient.Status.INPATIENT)
@@ -247,8 +247,8 @@ class PatientBusinessLogicTests(TestCase):
     def test_get_admission_and_record_history(self):
         """Test history retrieval methods"""
         # Create multiple records and admissions
-        self.patient.update_current_record_number("REC001", self.user)
-        self.patient.update_current_record_number("REC002", self.user)
+        self.patient.update_current_record_number("100001", self.user)
+        self.patient.update_current_record_number("100002", self.user)
 
         _admission1 = self.patient.admit_patient(
             admission_datetime=timezone.now() - timedelta(days=10),
@@ -275,7 +275,7 @@ class PatientBusinessLogicTests(TestCase):
         record_history = self.patient.get_record_number_history()
         self.assertEqual(record_history.count(), 2)
         self.assertEqual(
-            record_history.first().record_number, "REC002"
+            record_history.first().record_number, "100002"
         )  # Most recent first
 
     def test_total_hospital_days_calculation(self):

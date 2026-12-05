@@ -80,7 +80,7 @@ class DuplicateReviewFlowTests(TestCase):
             "name": name,
             "birthday": (birthday or self.birthday).isoformat(),
             "gender": Patient.GenderChoices.NOT_INFORMED,
-            "initial_record_number": "REC001",
+            "initial_record_number": "100001",
         }
         data.update(overrides)
         if confirmed:
@@ -153,7 +153,7 @@ class DuplicateReviewFlowTests(TestCase):
         self.assertEqual(Patient.objects.count(), 2)
         self.assertEqual(PatientRecordNumber.objects.filter(is_current=True).count(), 1)
         new_patient = Patient.objects.exclude(pk=existing.pk).get()
-        self.assertEqual(new_patient.current_record_number, "REC001")
+        self.assertEqual(new_patient.current_record_number, "100001")
 
     def test_confirmed_post_reruns_fresh_server_search(self):
         """Mock-proven: the confirmed POST executes a fresh server search."""
@@ -210,7 +210,7 @@ class DuplicateReviewFlowTests(TestCase):
             "name": "Paciente CSRF",
             "birthday": self.birthday.isoformat(),
             "gender": Patient.GenderChoices.NOT_INFORMED,
-            "initial_record_number": "REC001",
+            "initial_record_number": "100001",
         }
 
         without_token = client.post(create_url, data)
@@ -606,7 +606,7 @@ class StrongIdentifierCreateFlowTests(TestCase):
             "name": "Paciente Novo",
             "birthday": self.birthday.isoformat(),
             "gender": Patient.GenderChoices.NOT_INFORMED,
-            "initial_record_number": "REC001",
+            "initial_record_number": "100001",
         }
         data.update(overrides)
         if confirmed:

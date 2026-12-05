@@ -63,7 +63,7 @@ class RecordNumberViewTests(TestCase):
 
         # POST request should create record
         data = {
-            "record_number": "REC001",
+            "record_number": "100001",
             "change_reason": "Initial setup",
             "effective_date": timezone.localtime(timezone.now()).strftime(
                 "%Y-%m-%dT%H:%M"
@@ -78,18 +78,18 @@ class RecordNumberViewTests(TestCase):
 
         # Check record was created
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100001")
 
     def test_record_number_create_view_replaces_existing_current(self):
         """Creating a record number can replace an existing current record."""
-        # Create the patient's current record REC001 via the supported method
+        # Create the patient's current record 100001 via the supported method
         self.patient.update_current_record_number(
-            record_number="REC001",
+            record_number="100001",
             user=self.user,
             reason="Initial setup",
         )
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100001")
 
         # POST a new record number to the create view
         url = reverse(
@@ -97,7 +97,7 @@ class RecordNumberViewTests(TestCase):
             kwargs={"patient_id": self.patient.pk},
         )
         data = {
-            "record_number": "REC002",
+            "record_number": "100002",
             "change_reason": "Replaced on migration",
             "effective_date": timezone.localtime(timezone.now()).strftime(
                 "%Y-%m-%dT%H:%M"
@@ -111,19 +111,19 @@ class RecordNumberViewTests(TestCase):
             reverse("patients:patient_detail", kwargs={"pk": self.patient.pk}),
         )
 
-        # Exactly one current record remains: REC002
+        # Exactly one current record remains: 100002
         self.patient.refresh_from_db()
         current = list(self.patient.record_numbers.filter(is_current=True))
         self.assertEqual(len(current), 1)
-        self.assertEqual(current[0].record_number, "REC002")
+        self.assertEqual(current[0].record_number, "100002")
 
         # Old record deactivated; previous number retained on the new one
-        old = self.patient.record_numbers.get(record_number="REC001")
+        old = self.patient.record_numbers.get(record_number="100001")
         self.assertFalse(old.is_current)
-        self.assertEqual(current[0].previous_record_number, "REC001")
+        self.assertEqual(current[0].previous_record_number, "100001")
 
         # Patient denormalization updated
-        self.assertEqual(self.patient.current_record_number, "REC002")
+        self.assertEqual(self.patient.current_record_number, "100002")
 
     def test_quick_record_number_update(self):
         """Test quick record number update"""
@@ -132,7 +132,7 @@ class RecordNumberViewTests(TestCase):
             kwargs={"patient_id": self.patient.pk},
         )
 
-        data = {"record_number": "QUICK123", "change_reason": "Quick update"}
+        data = {"record_number": "123999", "change_reason": "Quick update"}
         response = self.client.post(url, data)
 
         # Should redirect to patient detail
@@ -142,14 +142,14 @@ class RecordNumberViewTests(TestCase):
 
         # Check record was updated
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "QUICK123")
+        self.assertEqual(self.patient.current_record_number, "123999")
 
     def test_record_number_update_view_allows_metadata_edit_only(self):
         """A persisted assignment number is immutable; metadata edits remain."""
         # Create initial record
         record = PatientRecordNumber.objects.create(
             patient=self.patient,
-            record_number="REC001",
+            record_number="100001",
             created_by=self.user,
             updated_by=self.user,
         )
@@ -159,12 +159,12 @@ class RecordNumberViewTests(TestCase):
         # GET request should show form with existing data
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "REC001")
+        self.assertContains(response, "100001")
 
         # POST request trying to change the number is rejected (controlled
         # form error), and the stored assignment stays unchanged
         data = {
-            "record_number": "REC001_UPDATED",
+            "record_number": "100001_UPDATED",
             "change_reason": "Updated reason",
             "effective_date": timezone.localtime(record.effective_date).strftime(
                 "%Y-%m-%dT%H:%M"
@@ -173,18 +173,18 @@ class RecordNumberViewTests(TestCase):
         response = self.client.post(url, data)
         self.assertEqual(response.status_code, 200)
         record.refresh_from_db()
-        self.assertEqual(record.record_number, "REC001")
+        self.assertEqual(record.record_number, "100001")
         self.assertEqual(record.change_reason, "")
 
         # A metadata-only edit (same number) still succeeds
-        data["record_number"] = "REC001"
+        data["record_number"] = "100001"
         response = self.client.post(url, data)
         self.assertRedirects(
             response,
             reverse("patients:patient_detail", kwargs={"pk": self.patient.pk}),
         )
         record.refresh_from_db()
-        self.assertEqual(record.record_number, "REC001")
+        self.assertEqual(record.record_number, "100001")
         self.assertEqual(record.change_reason, "Updated reason")
 
     def test_record_number_delete_view_is_rejected(self):
@@ -192,7 +192,7 @@ class RecordNumberViewTests(TestCase):
         # Create record
         record = PatientRecordNumber.objects.create(
             patient=self.patient,
-            record_number="REC001",
+            record_number="100001",
             is_current=False,  # Only non-current records should be deletable
             created_by=self.user,
             updated_by=self.user,

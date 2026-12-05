@@ -20,7 +20,7 @@ from ..validators import validate_record_number_format
 User = get_user_model()
 
 
-VALID_RECORD_NUMBER = "REC001"
+VALID_RECORD_NUMBER = "100001"
 
 
 class RecordNumberFormatValidatorTests(TestCase):

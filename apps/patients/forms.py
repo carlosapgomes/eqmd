@@ -25,16 +25,16 @@ from .services.patient_identity import (
     find_record_number_conflict,
     find_strong_identifier_conflicts,
     is_record_constraint_violation,
-    normalize_record_number,
 )
 from .services.temporary_record import generate_temporary_record_number
 from .validators import (
+    RECORD_NUMBER_HELP_TEXT,
     normalize_cns,
     normalize_cpf,
+    normalize_new_record_number,
     validate_cns,
     validate_cpf,
-    validate_permanent_record_number,
-    validate_record_number_format,
+    validate_new_hospital_record_number,
 )
 
 STRONG_CPF_MESSAGE = (
@@ -106,12 +106,16 @@ class PatientForm(forms.ModelForm):
         widget=forms.CheckboxInput(attrs={"class": "form-check-input"}),
     )
     initial_record_number = forms.CharField(
-        max_length=50,
+        strip=False,
         required=False,
         label="Número do Prontuário",
-        help_text="Número inicial do prontuário (pode ser alterado posteriormente)",
+        help_text=RECORD_NUMBER_HELP_TEXT,
         widget=forms.TextInput(
-            attrs={"class": "form-control", "placeholder": "Ex: REC001, 123456, etc."}
+            attrs={
+                "class": "form-control",
+                "placeholder": "Ex.: 12345678",
+                "inputmode": "numeric",
+            }
         ),
     )
     temporary_record_reason = forms.CharField(
@@ -270,7 +274,8 @@ class PatientForm(forms.ModelForm):
         self.fields["initial_record_number"].widget.attrs.update(
             {
                 "class": "form-control form-control-medical",
-                "placeholder": "Ex: REC001, 123456, etc.",
+                "placeholder": "Ex.: 12345678",
+                "inputmode": "numeric",
                 "aria-label": "Número do Prontuário Inicial",
             }
         )
@@ -381,12 +386,13 @@ class PatientForm(forms.ModelForm):
             )
 
     def clean_initial_record_number(self) -> str:
-        record_number = self.cleaned_data.get("initial_record_number") or ""
+        record_number = normalize_new_record_number(
+            self.cleaned_data.get("initial_record_number") or ""
+        )
         if self.cleaned_data.get("use_temporary_record"):
             return ""
         if record_number:
-            validate_record_number_format(record_number)
-            validate_permanent_record_number(record_number)
+            validate_new_hospital_record_number(record_number)
             if find_record_number_conflict(record_number) is not None:
                 raise ValidationError(RECORD_NUMBER_CONFLICT_MESSAGE)
         return record_number
@@ -416,6 +422,7 @@ class PatientForm(forms.ModelForm):
                         patient=instance,
                         record_number=initial_record_number,
                         is_current=True,
+                        change_kind="initial",
                         change_reason=change_reason,
                         effective_date=timezone.now(),
                         created_by=current_user,
@@ -670,16 +677,24 @@ class AllowedTagAdminForm(forms.ModelForm):
 class PatientRecordNumberForm(forms.ModelForm):
     """Form for creating/updating patient record numbers"""
 
+    # strip=False preserves raw input so only the approved D2 trim set is
+    # removed by normalize_new_record_number(); no pre-normalization
+    # max_length, which would reject permitted padded input.
+    record_number = forms.CharField(
+        strip=False,
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-control",
+                "placeholder": "Ex.: 12345678",
+                "inputmode": "numeric",
+            }
+        ),
+    )
+
     class Meta:
         model = PatientRecordNumber
         fields = ["record_number", "change_reason", "effective_date"]
         widgets = {
-            "record_number": forms.TextInput(
-                attrs={
-                    "class": "form-control",
-                    "placeholder": "Ex: REC001, 123456, etc.",
-                }
-            ),
             "change_reason": forms.Textarea(
                 attrs={
                     "class": "form-control",
@@ -696,22 +711,24 @@ class PatientRecordNumberForm(forms.ModelForm):
         self.patient = kwargs.pop("patient", None)
         self.user = kwargs.pop("user", None)
         super().__init__(*args, **kwargs)
-
-        # Set default effective date to now
-        if not self.instance.pk:
+        self.fields["record_number"].help_text = RECORD_NUMBER_HELP_TEXT
+        # Set default effective date to now (UUID exists on new instances)
+        if self.instance._state.adding:
             self.fields["effective_date"].initial = timezone.now()
 
     def clean_record_number(self) -> str:
         record_number = self.cleaned_data.get("record_number") or ""
         if not record_number:
             return record_number
-        validate_record_number_format(record_number)
-        validate_permanent_record_number(record_number)
         if not self.instance._state.adding:
-            canonical = normalize_record_number(record_number)
-            if canonical != normalize_record_number(self.instance.record_number):
+            # Persisted assignment: metadata edits keep the original number
+            # (legacy values are not forced into the new numeric format).
+            if record_number != self.instance.record_number:
                 raise ValidationError(RECORD_NUMBER_CHANGE_MESSAGE)
-        elif find_record_number_conflict(record_number) is not None:
+            return record_number
+        record_number = normalize_new_record_number(record_number)
+        validate_new_hospital_record_number(record_number)
+        if find_record_number_conflict(record_number) is not None:
             raise ValidationError(RECORD_NUMBER_CONFLICT_MESSAGE)
         return record_number
 
@@ -723,20 +740,25 @@ class PatientRecordNumberForm(forms.ModelForm):
 
     def save(self, commit=True):
         instance = super().save(commit=False)
-        if self.patient:
+        if self.patient and instance._state.adding:
             instance.patient = self.patient
         if self.user:
-            instance.created_by = self.user
+            if instance._state.adding:
+                instance.created_by = self.user
             instance.updated_by = self.user
 
         # Always set as current when creating new record
-        if not instance.pk:
+        if instance._state.adding:
             instance.is_current = True
+            from .services.record_identity.transitions import classify_new_assignment
 
-            # Get previous record number for history
-            current_record = self.patient.record_numbers.filter(is_current=True).first()
-            if current_record:
-                instance.previous_record_number = current_record.record_number
+            previous_number = ""
+            if self.patient:
+                current_record = self.patient.record_numbers.filter(is_current=True).first()
+                if current_record:
+                    previous_number = current_record.record_number
+                    instance.previous_record_number = previous_number
+            instance.change_kind = classify_new_assignment(previous_number)
 
         if commit:
             instance.save()
@@ -747,10 +769,15 @@ class QuickRecordNumberUpdateForm(forms.Form):
     """Quick form for updating just the record number"""
 
     record_number = forms.CharField(
-        max_length=50,
+        strip=False,
         label="Novo Número do Prontuário",
+        help_text=RECORD_NUMBER_HELP_TEXT,
         widget=forms.TextInput(
-            attrs={"class": "form-control", "placeholder": "Digite o novo número..."}
+            attrs={
+                "class": "form-control",
+                "placeholder": "Ex.: 12345678",
+                "inputmode": "numeric",
+            }
         ),
     )
     change_reason = forms.CharField(
@@ -762,10 +789,11 @@ class QuickRecordNumberUpdateForm(forms.Form):
     )
 
     def clean_record_number(self) -> str:
-        record_number = self.cleaned_data.get("record_number") or ""
+        record_number = normalize_new_record_number(
+            self.cleaned_data.get("record_number") or ""
+        )
         if record_number:
-            validate_record_number_format(record_number)
-            validate_permanent_record_number(record_number)
+            validate_new_hospital_record_number(record_number)
             if find_record_number_conflict(record_number) is not None:
                 raise ValidationError(RECORD_NUMBER_CONFLICT_MESSAGE)
         return record_number

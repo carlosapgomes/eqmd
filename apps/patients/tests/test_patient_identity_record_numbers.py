@@ -37,8 +37,8 @@ class RecordNumberServiceTests(TestCase):
         self.patient = _create_patient(self.user)
 
     def test_normalize_record_number_trims_external_whitespace_only(self):
-        self.assertEqual(normalize_record_number("  REC-001  "), "REC-001")
-        self.assertEqual(normalize_record_number("REC-001"), "REC-001")
+        self.assertEqual(normalize_record_number("  0012345/6  "), "hospital:123456")
+        self.assertEqual(normalize_record_number("123456"), "hospital:123456")
 
     def test_conflict_lookup_ignores_case_and_outer_whitespace(self):
         _create_record(self.patient, " REC001 ", self.user)
@@ -46,9 +46,9 @@ class RecordNumberServiceTests(TestCase):
         self.assertIsNone(find_record_number_conflict("REC002"))
 
     def test_conflict_lookup_includes_historical_rows(self):
-        self.patient.update_current_record_number("REC001", self.user, "Initial")
-        self.patient.update_current_record_number("REC002", self.user, "Transfer")
-        self.assertIsNotNone(find_record_number_conflict("rec001"))
+        self.patient.update_current_record_number("100001", self.user, "Initial")
+        self.patient.update_current_record_number("100002", self.user, "Transfer")
+        self.assertIsNotNone(find_record_number_conflict("100001"))
 
     def test_conflict_lookup_includes_soft_deleted_patients(self):
         owner = _create_patient(self.user, name="Soft Deleted Owner")
@@ -75,29 +75,29 @@ class PatientCreationReservationTests(TestCase):
         )
 
     def test_creation_rejects_current_number_owned_by_another_patient(self):
-        _create_record(self.owner, "REC100", self.user)
-        form = self._creation_form("REC100")
+        _create_record(self.owner, "100100", self.user)
+        form = self._creation_form("100100")
         self.assertFalse(form.is_valid())
         self.assertIn("initial_record_number", form.errors)
         self.assertEqual(PatientRecordNumber.objects.count(), 1)
 
     def test_creation_rejects_historical_number(self):
-        self.owner.update_current_record_number("REC100", self.user, "Initial")
-        self.owner.update_current_record_number("REC200", self.user, "Transfer")
-        form = self._creation_form("REC100")
+        self.owner.update_current_record_number("100100", self.user, "Initial")
+        self.owner.update_current_record_number("100200", self.user, "Transfer")
+        form = self._creation_form("100100")
         self.assertFalse(form.is_valid())
         self.assertIn("initial_record_number", form.errors)
 
     def test_creation_rejects_case_and_whitespace_equivalent(self):
-        _create_record(self.owner, " REC100 ", self.user)
-        form = self._creation_form("rec100")
+        _create_record(self.owner, "00100100", self.user)
+        form = self._creation_form("100100")
         self.assertFalse(form.is_valid())
         self.assertIn("initial_record_number", form.errors)
 
     def test_soft_deleted_patient_record_stays_reserved(self):
-        _create_record(self.owner, "REC100", self.user)
+        _create_record(self.owner, "100100", self.user)
         self.owner.delete(deleted_by=self.user, reason="reservation test")
-        form = self._creation_form("REC100")
+        form = self._creation_form("100100")
         self.assertFalse(form.is_valid())
         self.assertIn("initial_record_number", form.errors)
 
@@ -110,17 +110,17 @@ class RecordChangeReservationTests(TestCase):
         self.client = Client()
         self.client.force_login(self.user)
         self.owner = _create_patient(self.user, name="Number Owner")
-        _create_record(self.owner, "REC500", self.user)
+        _create_record(self.owner, "100500", self.user)
         self.patient = _create_patient(self.user, name="Changing Patient")
-        self.patient.update_current_record_number("REC100", self.user, "Initial")
+        self.patient.update_current_record_number("100100", self.user, "Initial")
 
     def test_same_patient_cannot_reactivate_own_historical_number(self):
-        self.patient.update_current_record_number("REC200", self.user, "Transfer")
+        self.patient.update_current_record_number("100200", self.user, "Transfer")
         with self.assertRaises(ValidationError) as ctx:
-            self.patient.update_current_record_number("REC100", self.user, "Back")
+            self.patient.update_current_record_number("100100", self.user, "Back")
         self.assertIn("reservado", str(ctx.exception))
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC200")
+        self.assertEqual(self.patient.current_record_number, "100200")
         self.assertEqual(self.patient.record_numbers.filter(is_current=True).count(), 1)
         self.assertEqual(self.patient.record_numbers.count(), 2)
 
@@ -129,7 +129,7 @@ class RecordChangeReservationTests(TestCase):
             "patients:record_number_create", kwargs={"patient_id": self.patient.pk}
         )
         data = {
-            "record_number": "REC500",
+            "record_number": "100500",
             "change_reason": "Attempted reuse",
             "effective_date": timezone.localtime(timezone.now()).strftime(
                 "%Y-%m-%dT%H:%M"
@@ -139,7 +139,7 @@ class RecordChangeReservationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "reservado")
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC100")
+        self.assertEqual(self.patient.current_record_number, "100100")
         self.assertEqual(self.patient.record_numbers.filter(is_current=True).count(), 1)
 
     def test_quick_change_returns_controlled_message_and_keeps_old_current(self):
@@ -148,14 +148,14 @@ class RecordChangeReservationTests(TestCase):
             kwargs={"patient_id": self.patient.pk},
         )
         response = self.client.post(
-            url, {"record_number": "REC500", "change_reason": "Attempted reuse"}
+            url, {"record_number": "100500", "change_reason": "Attempted reuse"}
         )
         self.assertRedirects(
             response,
             reverse("patients:patient_detail", kwargs={"pk": self.patient.pk}),
         )
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC100")
+        self.assertEqual(self.patient.current_record_number, "100100")
         self.assertEqual(self.patient.record_numbers.filter(is_current=True).count(), 1)
 
 
@@ -165,7 +165,7 @@ class AtomicRecordTransitionTests(TestCase):
     def setUp(self):
         self.user = _create_doctor()
         self.patient = _create_patient(self.user)
-        self.patient.update_current_record_number("REC001", self.user, "Initial")
+        self.patient.update_current_record_number("100001", self.user, "Initial")
 
     def test_known_constraint_violation_rolls_back_and_becomes_duplicate_outcome(self):
         violation = IntegrityError(
@@ -178,9 +178,9 @@ class AtomicRecordTransitionTests(TestCase):
             ),
             self.assertRaises(ValidationError) as ctx,
         ):
-            self.patient.update_current_record_number("REC002", self.user, "Race")
+            self.patient.update_current_record_number("100002", self.user, "Race")
         self.assertIn("reservado", str(ctx.exception))
-        self._assert_previous_state_kept("REC001")
+        self._assert_previous_state_kept("100001")
 
     def test_unrelated_integrity_error_rolls_back_and_is_reraised(self):
         violation = IntegrityError(
@@ -193,8 +193,8 @@ class AtomicRecordTransitionTests(TestCase):
             ),
             self.assertRaises(IntegrityError),
         ):
-            self.patient.update_current_record_number("REC002", self.user, "Race")
-        self._assert_previous_state_kept("REC001")
+            self.patient.update_current_record_number("100002", self.user, "Race")
+        self._assert_previous_state_kept("100001")
 
     def _assert_previous_state_kept(self, record_number: str) -> None:
         self.patient.refresh_from_db()
@@ -205,11 +205,11 @@ class AtomicRecordTransitionTests(TestCase):
 
     def test_distinct_new_number_creates_one_current_row_and_syncs_denormalized(self):
         new_record = self.patient.update_current_record_number(
-            "REC002", self.user, "Transfer"
+            "100002", self.user, "Transfer"
         )
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC002")
-        self.assertEqual(new_record.previous_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100002")
+        self.assertEqual(new_record.previous_record_number, "100001")
         self.assertEqual(self.patient.record_numbers.filter(is_current=True).count(), 1)
         self.assertEqual(
             self.patient.record_numbers.filter(is_current=False).count(), 1
@@ -297,7 +297,7 @@ class RecordChangePermissionTests(TestCase):
         self.user = _create_doctor()
         self.client = Client()
         self.patient = _create_patient(self.user)
-        self.patient.update_current_record_number("REC100", self.user, "Initial")
+        self.patient.update_current_record_number("100100", self.user, "Initial")
 
     def _quick_post(self):
         url = reverse(
@@ -305,7 +305,7 @@ class RecordChangePermissionTests(TestCase):
             kwargs={"patient_id": self.patient.pk},
         )
         return self.client.post(
-            url, {"record_number": "REC300", "change_reason": "test"}
+            url, {"record_number": "100300", "change_reason": "test"}
         )
 
     def test_anonymous_user_is_redirected_to_login(self):
@@ -324,4 +324,4 @@ class RecordChangePermissionTests(TestCase):
         response = self._quick_post()
         self.assertEqual(response.status_code, 403)
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC100")
+        self.assertEqual(self.patient.current_record_number, "100100")

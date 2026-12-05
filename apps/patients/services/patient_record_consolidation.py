@@ -93,10 +93,15 @@ def _renumber_and_void(
 ) -> None:
     """Append-flow the decided number, then void the deactivated old row."""
     assignment = PatientRecordNumber.objects.get(pk=action.assignment_id)
+    if assignment.invalidated_at is not None:
+        raise ConsolidationPlanError(
+            "consolidation must not operate on an invalidated assignment"
+        )
     assignment.patient.update_current_record_number(
         action.new_record_number,
         operator,
         reason=_decision_reason(action.rationale, plan_ref),
+        trusted_internal=True,
     )
     assignment.refresh_from_db()
     _void_assignment(assignment, plan_ref, action.rationale, operator)
@@ -109,6 +114,10 @@ def _void_assignment_by_id(
     operator: AbstractBaseUser,
 ) -> None:
     assignment = PatientRecordNumber.objects.get(pk=assignment_id)
+    if assignment.invalidated_at is not None:
+        raise ConsolidationPlanError(
+            "consolidation must not operate on an invalidated assignment"
+        )
     _void_assignment(assignment, plan_ref, rationale, operator)
 
 

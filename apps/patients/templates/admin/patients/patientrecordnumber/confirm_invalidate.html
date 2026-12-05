@@ -1,0 +1,13 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<h1>Invalidar atribuição histórica</h1>
+<p>Paciente: {{ record.patient.name }} &middot; Número: <code>{{ record.record_number }}</code></p>
+{% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+<form method="post">{% csrf_token %}
+  <label for="invalidation_reason">Motivo da invalidação (obrigatório)</label>
+  <textarea name="invalidation_reason" id="invalidation_reason" required rows="3"></textarea>
+  <p>O valor original, o paciente e o motivo original serão preservados. Nenhum número atual será criado.</p>
+  <input type="submit" value="Confirmar invalidação">
+  <a href="../">Cancelar</a>
+</form>
+{% endblock %}

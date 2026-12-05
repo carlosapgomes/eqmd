@@ -1,8 +1,10 @@
-from django.test import TestCase
 from django.contrib.auth import get_user_model
+from django.test import TestCase
 from django.urls import reverse
+
 from apps.accounts.tests.helpers import create_navigation_user
-from ..models import Patient, AllowedTag, Tag
+
+from ..models import AllowedTag, Patient, Tag
 
 User = get_user_model()
 
@@ -43,7 +45,7 @@ class PatientTagNavigationTests(TestCase):
             'birthday': '1990-01-01',
             'status': Patient.Status.OUTPATIENT,
             'gender': Patient.GenderChoices.MALE,
-            'initial_record_number': 'REC001',
+            'initial_record_number': '100001',
         })
         
         # Should redirect to detail page after creation
@@ -221,7 +223,7 @@ class PatientTagNavigationTests(TestCase):
             'birthday': '1995-03-10',
             'status': Patient.Status.OUTPATIENT,
             'gender': Patient.GenderChoices.OTHER,
-            'initial_record_number': 'REC002',
+            'initial_record_number': '100002',
         }, follow=True)
         
         # Should be on detail page now
@@ -304,7 +306,7 @@ class PatientTagNavigationTests(TestCase):
             'birthday': '1993-04-15',
             'status': Patient.Status.OUTPATIENT,
             'gender': Patient.GenderChoices.NOT_INFORMED,
-            'initial_record_number': 'REC003',
+            'initial_record_number': '100003',
         }, follow=True)
         
         # 2. Verify on detail page

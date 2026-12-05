@@ -45,7 +45,7 @@ class TestReportService(TestCase):
             updated_by=self.user,
         )
         self.patient.update_current_record_number(
-            record_number="REC12345",
+            record_number="123450",
             user=self.user,
         )
         self.template = ReportTemplate.objects.create(
@@ -71,7 +71,7 @@ class TestReportService(TestCase):
 
         # Check content was rendered
         self.assertIn("Patient: John Doe", report.content)
-        self.assertIn("Record: REC12345", report.content)
+        self.assertIn("Record: 123450", report.content)
 
         # Check other fields
         self.assertEqual(report.patient, self.patient)

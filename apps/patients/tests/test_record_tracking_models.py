@@ -36,29 +36,29 @@ class PatientRecordNumberModelTests(TestCase):
         """Test creating a new record number"""
         record = PatientRecordNumber.objects.create(
             patient=self.patient,
-            record_number="REC001",
+            record_number="100001",
             created_by=self.user,
             updated_by=self.user,
         )
 
-        self.assertEqual(record.record_number, "REC001")
+        self.assertEqual(record.record_number, "100001")
         self.assertTrue(record.is_current)
         self.assertEqual(record.patient, self.patient)
         self.assertIsNotNone(record.id)
 
     def test_update_current_record_number_rejects_placeholder_before_writing(self):
         """Managed flow refuses placeholder-only values without any write"""
-        self.patient.update_current_record_number("REC001", self.user, "setup")
+        self.patient.update_current_record_number("100001", self.user, "setup")
 
-        with self.assertRaisesMessage(ValidationError, "ao menos uma letra"):
+        with self.assertRaisesMessage(ValidationError, "Informe somente os números"):
             self.patient.update_current_record_number("---", self.user, "junk")
 
         # Nothing was written: same single current row, denormalized value intact
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100001")
         rows = list(self.patient.record_numbers.order_by("id"))
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].record_number, "REC001")
+        self.assertEqual(rows[0].record_number, "100001")
         self.assertTrue(rows[0].is_current)
 
     def test_unique_current_record_constraint(self):
@@ -66,7 +66,7 @@ class PatientRecordNumberModelTests(TestCase):
         # Create first current record
         PatientRecordNumber.objects.create(
             patient=self.patient,
-            record_number="REC001",
+            record_number="100001",
             is_current=True,
             created_by=self.user,
             updated_by=self.user,
@@ -75,7 +75,7 @@ class PatientRecordNumberModelTests(TestCase):
         # This should work (will auto-deactivate the previous one via signals)
         PatientRecordNumber.objects.create(
             patient=self.patient,
-            record_number="REC002",
+            record_number="100002",
             is_current=True,
             created_by=self.user,
             updated_by=self.user,
@@ -86,7 +86,7 @@ class PatientRecordNumberModelTests(TestCase):
             patient=self.patient, is_current=True
         )
         self.assertEqual(current_records.count(), 1)
-        self.assertEqual(current_records.first().record_number, "REC002")
+        self.assertEqual(current_records.first().record_number, "100002")
 
     def test_record_number_validation(self):
         """Test record number validation"""
@@ -117,7 +117,7 @@ class PatientRecordNumberModelTests(TestCase):
         with self.assertRaises(ValidationError):
             record = PatientRecordNumber(
                 patient=self.patient,
-                record_number="REC001",
+                record_number="100001",
                 effective_date=future_date,
                 created_by=self.user,
                 updated_by=self.user,
@@ -129,7 +129,7 @@ class PatientRecordNumberModelTests(TestCase):
         # Create initial record
         PatientRecordNumber.objects.create(
             patient=self.patient,
-            record_number="REC001",
+            record_number="100001",
             change_reason="Initial setup",
             created_by=self.user,
             updated_by=self.user,
@@ -138,8 +138,8 @@ class PatientRecordNumberModelTests(TestCase):
         # Create updated record
         PatientRecordNumber.objects.create(
             patient=self.patient,
-            record_number="REC002",
-            previous_record_number="REC001",
+            record_number="100002",
+            previous_record_number="100001",
             change_reason="Hospital transfer",
             created_by=self.user,
             updated_by=self.user,
@@ -150,12 +150,12 @@ class PatientRecordNumberModelTests(TestCase):
         self.assertEqual(history.count(), 2)
 
         current = history.first()
-        self.assertEqual(current.record_number, "REC002")
-        self.assertEqual(current.previous_record_number, "REC001")
+        self.assertEqual(current.record_number, "100002")
+        self.assertEqual(current.previous_record_number, "100001")
         self.assertTrue(current.is_current)
 
         previous = history.last()
-        self.assertEqual(previous.record_number, "REC001")
+        self.assertEqual(previous.record_number, "100001")
         self.assertFalse(previous.is_current)
 
 
@@ -323,21 +323,21 @@ class PatientIntegrationTests(TestCase):
         """Test patient record number management methods"""
         # Update record number
         record = self.patient.update_current_record_number(
-            "REC001", self.user, "Initial setup"
+            "100001", self.user, "Initial setup"
         )
 
-        self.assertEqual(self.patient.current_record_number, "REC001")
-        self.assertEqual(record.record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100001")
+        self.assertEqual(record.record_number, "100001")
         self.assertTrue(record.is_current)
 
         # Update to new record number
         record2 = self.patient.update_current_record_number(
-            "REC002", self.user, "System migration"
+            "100002", self.user, "System migration"
         )
 
         self.patient.refresh_from_db()
-        self.assertEqual(self.patient.current_record_number, "REC002")
-        self.assertEqual(record2.previous_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100002")
+        self.assertEqual(record2.previous_record_number, "100001")
 
         # Check old record was deactivated
         record.refresh_from_db()
@@ -390,7 +390,7 @@ class PatientIntegrationTests(TestCase):
     def test_denormalized_field_consistency(self):
         """Test that denormalized fields stay consistent"""
         # Create multiple record numbers and admissions
-        self.patient.update_current_record_number("REC001", self.user)
+        self.patient.update_current_record_number("100001", self.user)
 
         # First admission
         self.patient.admit_patient(
@@ -416,7 +416,7 @@ class PatientIntegrationTests(TestCase):
         self.assertEqual(self.patient.total_admissions_count, 2)
         self.assertEqual(self.patient.total_inpatient_days, 5)
         self.assertEqual(self.patient.current_admission_id, admission2.id)
-        self.assertEqual(self.patient.current_record_number, "REC001")
+        self.assertEqual(self.patient.current_record_number, "100001")
 
         # Test refresh method
         self.patient.refresh_denormalized_fields()

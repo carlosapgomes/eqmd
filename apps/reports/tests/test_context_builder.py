@@ -60,7 +60,7 @@ class TestContextBuilder(TestCase):
         )
         # Create record number
         self.patient.update_current_record_number(
-            record_number="REC12345",
+            record_number="123450",
             user=self.user,
         )
         self.template = ReportTemplate.objects.create(
@@ -93,7 +93,7 @@ class TestContextBuilder(TestCase):
         self.assertIn("patient_name", context)
         self.assertEqual(context["patient_name"], "John Doe")
         self.assertIn("patient_record_number", context)
-        self.assertEqual(context["patient_record_number"], "REC12345")
+        self.assertEqual(context["patient_record_number"], "123450")
         self.assertEqual(context["patient_birth_date"], "01/01/1990")
         self.assertEqual(context["patient_age"], str(self.patient.age))
         self.assertEqual(context["patient_gender"], self.patient.get_gender_display())

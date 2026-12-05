@@ -17,6 +17,10 @@ from .models import Patient, PatientAdmission, PatientRecordNumber
 @receiver(post_save, sender=PatientRecordNumber)
 def create_record_change_event(sender, instance, created, **kwargs):
     """Create timeline event when record number is changed"""
+    # Never save an invalidated row merely to recreate/reactivate its
+    # historical event: invalidation preserves the original event.
+    if instance.invalidated_at is not None:
+        return
     if created or instance.is_current:
         # Look up the timeline event through all states so a soft-deleted
         # row is restored in place instead of conflicting with the unique
@@ -148,24 +152,48 @@ def delete_admission_events(sender, instance, **kwargs):
 
 @receiver(pre_save, sender=PatientRecordNumber)
 def validate_record_number_change(sender, instance, **kwargs):
-    """Validate record number changes before saving"""
+    """Validate record number changes before saving."""
     if instance.is_current:
-        # Ensure only one current record per patient
-        existing_current = PatientRecordNumber.objects.filter(
-            patient=instance.patient, is_current=True
-        ).exclude(pk=instance.pk)
-
-        if existing_current.exists():
-            # Auto-deactivate existing current record
-            existing_current.update(is_current=False)
+        if not instance._state.adding:
+            # Block reactivation of persisted history: raising here (before
+            # any deactivation) preserves the real current assignment even
+            # for stale instances.
+            persisted = (
+                PatientRecordNumber.objects.filter(pk=instance.pk)
+                .values_list("is_current", flat=True)
+                .first()
+            )
+            if persisted is False:
+                raise ValidationError(
+                    "Um número histórico não pode voltar a ser o atual. "
+                    "Registre um novo número de prontuário."
+                )
+        persisted_invalidated = (
+            PatientRecordNumber.objects.filter(pk=instance.pk)
+            .values_list("invalidated_at", flat=True)
+            .first()
+        )
+        if persisted_invalidated is not None:
+            raise ValidationError(
+                "Uma atribuição invalidada não pode voltar a ser atual."
+            )
+        # Ensure only one current record per patient (new assignments only;
+        # managed transitions deactivate the old row explicitly beforehand)
+        if instance._state.adding:
+            existing_current = PatientRecordNumber.objects.filter(
+                patient=instance.patient, is_current=True
+            ).exclude(pk=instance.pk)
+            if existing_current.exists():
+                existing_current.update(is_current=False)
 
 
 @receiver(post_save, sender=PatientRecordNumber)
 def update_patient_record_number(sender, instance, created, **kwargs):
     """Update patient's denormalized record number field"""
-    if instance.is_current:
-        # Update denormalized field
-        Patient.objects.filter(pk=instance.patient.pk).update(
+    if instance.is_current and instance.invalidated_at is None:
+        # Update denormalized field by patient_id via all_objects so
+        # soft-deleted owners receive the correct cache (D5).
+        Patient.all_objects.filter(pk=instance.patient_id).update(
             current_record_number=instance.record_number
         )
 

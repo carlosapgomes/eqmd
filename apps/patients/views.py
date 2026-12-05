@@ -643,6 +643,12 @@ class PatientRecordNumberUpdateView(
     template_name = "patients/record_number_form.html"
     permission_required = "patients.change_patientrecordnumber"
 
+    def dispatch(self, request, *args, **kwargs):
+        record = self.get_object()
+        if record.invalidated_at is not None:
+            raise PermissionDenied("Atribuição invalidada é somente-leitura.")
+        return super().dispatch(request, *args, **kwargs)
+
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["patient"] = self.object.patient
@@ -705,7 +711,15 @@ class QuickRecordNumberUpdateView(LoginRequiredMixin, PermissionRequiredMixin, V
             except ValidationError as e:
                 messages.error(request, f"Erro ao atualizar prontuário: {e!s}")
         else:
-            messages.error(request, "Dados inválidos para atualização do prontuário.")
+            details = " ".join(
+                str(message)
+                for field_errors in form.errors.values()
+                for message in field_errors
+            )
+            messages.error(
+                request,
+                f"Dados inválidos para atualização do prontuário. {details}".strip(),
+            )
 
         return redirect("patients:patient_detail", pk=patient_id)
 
@@ -1035,21 +1049,38 @@ class RecordNumberLookupAPIView(LoginRequiredMixin, View):
     """API view for looking up patients by record number"""
 
     def get(self, request, record_number):
-        # Check permissions
         if not request.user.has_perm("patients.view_patient"):
             return JsonResponse({"error": "Permission denied"}, status=403)
-
-        # Find current record with this number
-        current_record = (
-            PatientRecordNumber.objects.filter(
-                record_number=record_number, is_current=True
-            )
-            .select_related("patient")
-            .first()
+        from apps.patients.services.record_identity.expressions import (
+            record_identity_key_expression,
+        )
+        from apps.patients.services.record_identity.normalization import (
+            KIND_VOIDED,
+            parse_record_number,
         )
 
-        if current_record:
-            patient = current_record.patient
+        parsed = parse_record_number(record_number)
+        if parsed.kind == KIND_VOIDED:
+            return JsonResponse({"found": False})
+        identity = parsed.identity_key
+        rows = list(
+            PatientRecordNumber.objects.annotate(
+                identity=record_identity_key_expression()
+            )
+            .filter(identity=identity, invalidated_at__isnull=True)
+            .select_related("patient")
+            .order_by("-is_current", "effective_date")
+        )
+        patient_ids = {row.patient_id for row in rows}
+        if not rows:
+            return JsonResponse({"found": False})
+        if len(patient_ids) > 1:
+            return JsonResponse(
+                {"found": False, "error": "record_collision"}, status=409
+            )
+        chosen = rows[0]
+        patient = chosen.patient
+        if chosen.is_current:
             data = {
                 "found": True,
                 "patient": {
@@ -1064,33 +1095,19 @@ class RecordNumberLookupAPIView(LoginRequiredMixin, View):
                 },
             }
         else:
-            # Check historical records
-            historical_record = (
-                PatientRecordNumber.objects.filter(
-                    record_number=record_number, is_current=False
-                )
-                .select_related("patient")
-                .first()
-            )
-
-            if historical_record:
-                patient = historical_record.patient
-                data = {
-                    "found": True,
-                    "is_historical": True,
-                    "patient": {
-                        "id": str(patient.pk),
-                        "name": patient.name,
-                        "current_record_number": patient.current_record_number,
-                        "historical_record_number": record_number,
-                        "gender": patient.gender,
-                        "gender_display": patient.get_gender_display(),
-                        "status": patient.get_status_display(),
-                    },
-                }
-            else:
-                data = {"found": False}
-
+            data = {
+                "found": True,
+                "is_historical": True,
+                "patient": {
+                    "id": str(patient.pk),
+                    "name": patient.name,
+                    "current_record_number": patient.current_record_number,
+                    "historical_record_number": record_number,
+                    "gender": patient.gender,
+                    "gender_display": patient.get_gender_display(),
+                    "status": patient.get_status_display(),
+                },
+            }
         return JsonResponse(data)
 
 

@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from apps.accounts.models import EqmdCustomUser
 from apps.labresults.services.selection import (
+    find_colliding_normalized_records,
     normalize_medical_record,
     select_inpatient_contexts,
 )
@@ -122,6 +123,47 @@ class InpatientSelectionTests(TestCase):
         p2.refresh_from_db()
         self.assertEqual(p1.current_record_number, "12-34")
         self.assertEqual(p2.current_record_number, "1234")
+
+    def _invalidated_row(self, patient, record_number):
+        return PatientRecordNumber.objects.create(
+            patient=patient,
+            record_number=record_number,
+            is_current=False,
+            invalidated_at=timezone.now(),
+            invalidated_by=self.doctor,
+            invalidation_reason="erro historico",
+            created_by=self.doctor,
+            updated_by=self.doctor,
+        )
+
+    def test_orphan_cache_reserves_identity_despite_invalidated_history(self) -> None:
+        orphan = make_patient(self.doctor, status=Patient.Status.INPATIENT)
+        self._invalidated_row(orphan, "123400")
+        Patient.all_objects.filter(pk=orphan.pk).update(current_record_number="123400")
+        other, _ = make_admitted_patient(
+            self.doctor, name="Outro Valido", record_number="123400"
+        )
+        self.assertIn("123400", find_colliding_normalized_records())
+        result = select_inpatient_contexts()
+        issues = {i.patient_id: i.reason_code for i in result.issues}
+        self.assertEqual(issues[other.pk], "record_collision")
+
+    def test_divergent_cache_reserves_identity_despite_invalidated_history(self) -> None:
+        divergent, _ = make_admitted_patient(
+            self.doctor, name="Divergente", record_number="999111"
+        )
+        self._invalidated_row(divergent, "123401")
+        Patient.all_objects.filter(pk=divergent.pk).update(
+            current_record_number="123401"
+        )
+        other, _ = make_admitted_patient(
+            self.doctor, name="Outro Valido 2", record_number="123401"
+        )
+        self.assertIn("123401", find_colliding_normalized_records())
+        result = select_inpatient_contexts()
+        issues = {i.patient_id: i.reason_code for i in result.issues}
+        self.assertEqual(issues[other.pk], "record_collision")
+        self.assertEqual(issues[divergent.pk], "invalid_record")
 
     def test_ambiguous_admission_mismatch_rejected(self) -> None:
         patient, admission = make_admitted_patient(
