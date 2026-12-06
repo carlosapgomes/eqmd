@@ -6,6 +6,55 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-06
+
+### Added — unicidade canônica de prontuários no PostgreSQL
+
+- Migration `patients.0008` para a constraint funcional parcial canônica:
+  separadores legados e zeros à esquerda não criam identidades diferentes;
+  atribuições invalidadas não reservam o número e identificadores internos
+  permanecem em namespaces distintos.
+- Preflight sem mutações, com locks nas tabelas de pacientes e atribuições,
+  `lock_timeout` de cinco segundos e troca atômica do índice. Colisões ou
+  caches inconsistentes abortam a migration sem reparo automático.
+- Proteção contra atribuições concorrentes por ORM e operações bulk,
+  preservando números originais, eventos e decisões de invalidação.
+
+### Changed — documentação e ativação
+
+- Change `harden-patient-record-identity` concluída e arquivada; specs de
+  pacientes e sincronização laboratorial sincronizadas.
+- Runbook distingue rollout S4, rollback de aplicação e reversão de schema;
+  exige backup verificado, manutenção e drenagem de escritores.
+- [Release Evidence Pack da v0.14.0](docs/releases/2026-12-06_v0.14.0.md).
+  Publicação e aplicação em produção ainda pendentes nesta preparação.
+  Esta release não ativa ingestão laboratorial nem cron.
+
+## [0.13.1] - 2026-12-06
+
+### Added — preparação para saneamento auditado
+
+- Destino TMP gerado pelo servidor na correção administrativa exclusiva
+  do superusuário, com motivo obrigatório e transação auditada.
+- Referências históricas Firebase comprovadas por formato e procedência
+  classificadas como inventário informativo, sem apagar valores originais
+  nem ocultar colisões ou inconsistências independentes.
+
+## [0.13.0] - 2026-12-05
+
+### Added — identidade e correções auditadas de prontuários
+
+- Auditoria retrospectiva somente leitura, comparação canônica compartilhada,
+  classificação das trocas e entradas manuais somente com dígitos ASCII,
+  incluindo bloqueio de números compostos apenas por zeros.
+- Invalidação administrativa exclusiva do superusuário e correção atômica
+  do número atual, preservando atribuições, eventos e histórico clínico.
+- Migrations `patients.0006` e `patients.0007`, com unicidade textual parcial
+  sobre atribuições não invalidadas e guarda reversa das decisões registradas.
+  A unicidade canônica final fica para a v0.14.0.
+- Conexão privada da aplicação à rede de integração do hgproxy, sem expor
+  a API publicamente nem ativar coleta ou agendamento.
+
 ## [0.12.0] - 2026-11-30
 
 ### Added — sincronização de resultados laboratoriais (hgproxy)
