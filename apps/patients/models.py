@@ -703,13 +703,9 @@ class PatientRecordNumber(models.Model):
                 condition=models.Q(is_current=True),
                 name="unique_current_record_per_patient",
             ),
-            # Lifetime reservation: unique across every non-invalidated
-            # retained row, whatever the patient or current state (S3).
-            models.UniqueConstraint(
-                Lower(Trim("record_number")),
-                name="unique_patient_record_number_lifetime",
-                condition=models.Q(invalidated_at__isnull=True),
-            ),
+            # The canonical lifetime reservation (S4) is appended below this
+            # module's classes: importing the shared identity expression at
+            # class-definition time would re-enter this partially loaded module.
             models.CheckConstraint(
                 condition=(
                     models.Q(
@@ -1635,3 +1631,18 @@ class Patient(SoftDeleteModel):
                 "updated_at",
             ]
         )
+
+
+# S4 canonical reservation: appended after the models exist because the shared
+# identity expression package imports Patient/PatientRecordNumber at load time.
+from apps.patients.services.record_identity.expressions import (
+    record_identity_key_expression,
+)
+
+PatientRecordNumber._meta.constraints.append(
+    models.UniqueConstraint(
+        record_identity_key_expression(),
+        name="unique_patient_record_number_lifetime",
+        condition=models.Q(invalidated_at__isnull=True),
+    )
+)

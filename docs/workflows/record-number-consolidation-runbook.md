@@ -18,6 +18,21 @@ and then applies the lifetime-unique migration.
 - Production rollout follows the same sequence, during a maintenance
   window.
 
+## Current identity and plan compatibility (S4)
+
+The canonical identity is ADR-0007/design D2, not the old textual
+`Lower(Trim(record_number))` key. `patients.0007` adds invalidation
+metadata; `patients.0008` replaces the lifetime textual rule with the
+shared canonical partial constraint. The `0002`/`0003` references below
+are historical for the S1-S3 rollout.
+
+Plans, skeletons, and dry-run results authored against the old canonical
+key must be regenerated against current discovery before execution;
+stale plans are refused. This procedure never revalidates an invalidated
+row, deletes metadata, or activates collection. S4 activation and
+rollback belong to `patient-record-identity-runbook.md`; this document
+does not execute them.
+
 ## Prerequisites
 
 - A restored PostgreSQL copy of production (development rehearsal) or

@@ -3,7 +3,9 @@
 The trimmed value uses BTRIM with the exact five D2 characters (never a
 bare TRIM), hospital candidates use TRANSLATE with only the sync-accepted
 separators, and prefix/void recognition is case-insensitive via LOWER.
-Never extract digits from internal or voided values.
+Never extract digits from internal or voided values. Prefixes use the
+immutable ``||`` text operator because PostgreSQL marks ``concat`` as
+stable and refuses stable functions in index expressions.
 """
 
 from django.db.models import BooleanField, Case, CharField, Func, Value, When
@@ -119,25 +121,38 @@ def _hospital_identity_digits() -> Func:
     )
 
 
+def _text_prefix(prefix: str, expression: Expression) -> Func:
+    """Concatenate ``prefix`` with ``expression`` using immutable ``||``."""
+    return Func(
+        Value(prefix),
+        expression,
+        function="",
+        template="(%(expressions)s)",
+        arg_joiner=" || ",
+        output_field=CharField(),
+    )
+
+
 def record_identity_key_expression() -> Expression:
     """SQL identity key, mirroring parse_record_number exactly."""
     lowered = _lowered_trimmed()
     return Case(
         When(
             _contains_void_marker(),
-            then=Func(Value("voided:"), lowered, function="CONCAT", output_field=CharField()),
+            then=_text_prefix("voided:", lowered),
         ),
-        When(_starts_with(TEMPORARY_PREFIX.lower()), then=Func(Value("temporary:"), lowered, function="CONCAT", output_field=CharField())),
-        When(_starts_with(DUPLICATE_PREFIX.lower()), then=Func(Value("duplicate:"), lowered, function="CONCAT", output_field=CharField())),
+        When(
+            _starts_with(TEMPORARY_PREFIX.lower()),
+            then=_text_prefix("temporary:", lowered),
+        ),
+        When(
+            _starts_with(DUPLICATE_PREFIX.lower()),
+            then=_text_prefix("duplicate:", lowered),
+        ),
         When(
             _is_hospital(),
-            then=Func(
-                Value("hospital:"),
-                _hospital_identity_digits(),
-                function="CONCAT",
-                output_field=CharField(),
-            ),
+            then=_text_prefix("hospital:", _hospital_identity_digits()),
         ),
-        default=Func(Value("legacy:"), lowered, function="CONCAT", output_field=CharField()),
+        default=_text_prefix("legacy:", lowered),
         output_field=CharField(),
     )

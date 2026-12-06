@@ -16,6 +16,7 @@ from apps.patients.services.record_identity.invalidation import (
 )
 
 from .test_patient_record_constraint_database import (
+    _canonical_constraint_disabled,
     _create_doctor,
     _create_patient,
     _create_record,
@@ -118,11 +119,12 @@ class FirebaseAuditPreparationTests(TransactionTestCase):
     def test_informational_reference_does_not_hide_hospital_collisions(self):
         self._reference()
         other = _create_patient(self.actor, name="Other Synthetic")
-        _create_record(other, "45678/9", self.actor)
-        report = build_audit_report()
-        self.assertEqual(report.different_owner_group_count, 1)
-        self.assertEqual(getattr(report, "legacy_integration_count", 0), 1)
-        self.assertTrue(report.has_actionable_findings)
+        with _canonical_constraint_disabled("45678/9"):
+            _create_record(other, "45678/9", self.actor)
+            report = build_audit_report()
+            self.assertEqual(report.different_owner_group_count, 1)
+            self.assertEqual(getattr(report, "legacy_integration_count", 0), 1)
+            self.assertTrue(report.has_actionable_findings)
 
     def test_clean_command_is_private_read_only_and_reports_inventory(self):
         self._reference()

@@ -19,6 +19,7 @@ from apps.patients.models import Patient, PatientRecordNumber
 from ..services.record_identity import audit as audit_module
 from ..services.record_identity.audit import build_audit_report
 from .test_patient_record_constraint_database import (
+    _canonical_constraint_disabled,
     _create_doctor,
     _create_patient,
     _create_record,
@@ -63,30 +64,42 @@ class AuditFindingTests(TransactionTestCase):
         self.bob = _create_patient(self.user, name="Bob Synthetic")
 
     def test_different_owners_with_slash_zero_variants_collide(self):
-        _create_record(self.alice, "0012345/6", self.user)
-        _create_record(self.bob, "123456", self.user)
-        report = build_audit_report()
-        self.assertEqual(report.different_owner_group_count, 1)
-        self.assertEqual(report.same_patient_group_count, 0)
-        self.assertTrue(report.has_actionable_findings)
-        _, code = _run_command()
-        self.assertEqual(code, 1)
+        with _canonical_constraint_disabled():
+            try:
+                _create_record(self.alice, "0012345/6", self.user)
+                _create_record(self.bob, "123456", self.user)
+                report = build_audit_report()
+                self.assertEqual(report.different_owner_group_count, 1)
+                self.assertEqual(report.same_patient_group_count, 0)
+                self.assertTrue(report.has_actionable_findings)
+                _, code = _run_command()
+                self.assertEqual(code, 1)
+            finally:
+                PatientRecordNumber.objects.all().delete()
 
     def test_same_patient_repeated_rows_are_distinguished_from_collision(self):
-        _create_record(self.alice, "200001", self.user, is_current=True)
-        _create_record(self.alice, "200-001", self.user, is_current=False)
-        report = build_audit_report()
-        self.assertEqual(report.same_patient_group_count, 1)
-        self.assertEqual(report.different_owner_group_count, 0)
-        self.assertTrue(report.has_actionable_findings)
+        with _canonical_constraint_disabled():
+            try:
+                _create_record(self.alice, "200001", self.user, is_current=True)
+                _create_record(self.alice, "200-001", self.user, is_current=False)
+                report = build_audit_report()
+                self.assertEqual(report.same_patient_group_count, 1)
+                self.assertEqual(report.different_owner_group_count, 0)
+                self.assertTrue(report.has_actionable_findings)
+            finally:
+                PatientRecordNumber.objects.all().delete()
 
     def test_soft_deleted_owner_claim_is_still_audited(self):
-        _create_record(self.alice, "300001", self.user)
-        self.alice.delete(deleted_by=self.user, reason="audit fixture")
-        _create_record(self.bob, "300-001", self.user)
-        report = build_audit_report()
-        self.assertEqual(report.different_owner_group_count, 1)
-        self.assertTrue(report.has_actionable_findings)
+        with _canonical_constraint_disabled():
+            try:
+                _create_record(self.alice, "300001", self.user)
+                self.alice.delete(deleted_by=self.user, reason="audit fixture")
+                _create_record(self.bob, "300-001", self.user)
+                report = build_audit_report()
+                self.assertEqual(report.different_owner_group_count, 1)
+                self.assertTrue(report.has_actionable_findings)
+            finally:
+                PatientRecordNumber.objects.all().delete()
 
     def test_orphan_and_divergent_caches_are_inconsistencies(self):
         _set_cache(self.alice, "999001")
@@ -158,11 +171,18 @@ class AuditPrivacyAndReadOnlyTests(TransactionTestCase):
         self.user = _create_doctor()
         self.alice = _create_patient(self.user, name="Alice Private Synthetic")
         self.bob = _create_patient(self.user, name="Bob Private Synthetic")
+        self._dirty_constraint = _canonical_constraint_disabled()
+        self._dirty_constraint.__enter__()
+        self.addCleanup(self._finish_dirty_fixture)
         _create_record(self.alice, "0012345/6", self.user)
         _create_record(self.bob, "123456", self.user)
         Patient.all_objects.filter(pk=self.alice.pk).update(
             fiscal_number="11144477735", healthcard_number="123456789012345"
         )
+
+    def _finish_dirty_fixture(self) -> None:
+        PatientRecordNumber.objects.all().delete()
+        self._dirty_constraint.__exit__(None, None, None)
 
     def test_default_output_is_aggregate_only(self):
         output, code = _run_command()

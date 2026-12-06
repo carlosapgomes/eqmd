@@ -21,6 +21,7 @@ from ..forms import (
 from ..models import Patient, PatientRecordNumber
 from ..services.patient_identity import find_record_number_conflict
 from ..validators import TEMPORARY_RECORD_NUMBER_MESSAGE
+from .test_patient_record_constraint_database import _canonical_constraint_disabled
 
 BIRTHDAY = timezone.now().date() - timedelta(days=365 * 30)
 
@@ -153,23 +154,25 @@ class CanonicalConflictLookupTests(TestCase):
 
     def test_lookup_slash_url_single_owner_two_rows_200(self):
         patient = _patient(self.user)
-        _record(patient, "0012345/6", self.user, is_current=False)
-        _record(patient, "123456", self.user, is_current=True)
-        response = self.client.get("/patients/api/record-number/123456/")
-        self.assertEqual(response.status_code, 200, response.content)
-        data = response.json(); self.assertTrue(data["found"])
-        response2 = self.client.get("/patients/api/record-number/0012345/6/")
-        self.assertEqual(response2.status_code, 200, response2.content)
-        self.assertTrue(response2.json()["found"])
+        with _canonical_constraint_disabled("0012345/6", "123456"):
+            _record(patient, "0012345/6", self.user, is_current=False)
+            _record(patient, "123456", self.user, is_current=True)
+            response = self.client.get("/patients/api/record-number/123456/")
+            self.assertEqual(response.status_code, 200, response.content)
+            data = response.json(); self.assertTrue(data["found"])
+            response2 = self.client.get("/patients/api/record-number/0012345/6/")
+            self.assertEqual(response2.status_code, 200, response2.content)
+            self.assertTrue(response2.json()["found"])
 
     def test_lookup_ambiguous_409_no_patient_list(self):
         a = _patient(self.user, "A"); b = _patient(self.user, "B")
-        _record(a, "0012345/6", self.user); _record(b, "123456", self.user)
-        response = self.client.get("/patients/api/record-number/123456/")
-        self.assertEqual(response.status_code, 409)
-        data = response.json()
-        self.assertFalse(data["found"]); self.assertEqual(data["error"], "record_collision")
-        self.assertNotIn("patient", data)
+        with _canonical_constraint_disabled("0012345/6", "123456"):
+            _record(a, "0012345/6", self.user); _record(b, "123456", self.user)
+            response = self.client.get("/patients/api/record-number/123456/")
+            self.assertEqual(response.status_code, 409)
+            data = response.json()
+            self.assertFalse(data["found"]); self.assertEqual(data["error"], "record_collision")
+            self.assertNotIn("patient", data)
 
     def test_lookup_voided_marker_found_false(self):
         patient = _patient(self.user)
@@ -506,10 +509,11 @@ class AdminGuardTests(TestCase):
         )
         from ..services.patient_identity import find_record_number_collision_groups
         a = _patient(self.user, "CA"); b = _patient(self.user, "CB")
-        ra = _record(a, "0012345/6", self.user); rb = _record(b, "123456", self.user)
-        groups = find_record_number_collision_groups()
-        self.assertEqual(len(groups), 1)
-        old_plan = f'{{"plan_ref":"old","groups":[{{"canonical":"123456","keep":"{ra.pk}","actions":[{{"assignment":"{rb.pk}","action":"void","rationale":"x"}}]}}]}}'
-        plan = parse_consolidation_plan(old_plan)
-        with self.assertRaises(ConsolidationPlanError):
-            validate_consolidation_plan(plan, groups)
+        with _canonical_constraint_disabled("0012345/6", "123456"):
+            ra = _record(a, "0012345/6", self.user); rb = _record(b, "123456", self.user)
+            groups = find_record_number_collision_groups()
+            self.assertEqual(len(groups), 1)
+            old_plan = f'{{"plan_ref":"old","groups":[{{"canonical":"123456","keep":"{ra.pk}","actions":[{{"assignment":"{rb.pk}","action":"void","rationale":"x"}}]}}]}}'
+            plan = parse_consolidation_plan(old_plan)
+            with self.assertRaises(ConsolidationPlanError):
+                validate_consolidation_plan(plan, groups)

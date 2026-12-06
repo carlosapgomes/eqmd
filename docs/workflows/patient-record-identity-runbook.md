@@ -152,6 +152,8 @@ cases covered by `test_record_identity_audit`.
   they carry coherent `invalidated_at`/`invalidated_by` (PROTECT)/
   `invalidation_reason`, are never current, and no longer reserve the
   number (partial textual reservation under the same constraint name).
+  S4 later replaces that textual reservation with the canonical
+  identity while keeping the same constraint name.
   Current correction creates the replacement (`error_correction`,
   D4 hospital digits or a server-generated `DUP-` destination chosen
   explicitly by the owner) and invalidates the old row in the same
@@ -216,6 +218,76 @@ Owner procedure after that release:
    deployed, sanitation is complete, and separately authorizes S4.
    Only then is a second release with the S4 migration gate
    published.
+
+## S4: canonical reservation activation (second release, gated)
+
+Distinguish the releases: the deployed S1-S3 intermediate release is
+`0.13.1` at revision `6763218`, containing `patients.0007` and the
+textual partial reservation. The supplemental preparation is part of
+that deployed baseline, not S4. S4 is a later tagged release of `main`
+with `patients.0008`; do not include it in the S3 image and do not ship
+an image containing S4 without applying its final migration in the
+same release.
+
+S4 does not sanitize, reformat, merge, or revalidate any record. The
+read-only audit remains the source of findings and the owner remains
+the decision-maker. Run the audit and complete every required
+administrative correction first; do not use an S4 preflight failure as
+a substitute for reviewing the audit privately.
+
+### Activation checklist (owner, maintenance window)
+
+1. Confirm the owner gate: S3 deployed, audit with no actionable
+   findings reviewed privately, and explicit authorization for S4.
+2. Take and verify a fresh backup using the eon upgrade procedure.
+   Record its hashes and location outside the repository; never use a
+   restored clinical copy as a test fixture.
+3. Drain writers: stop application/cron writers that can create or
+   change record assignments and keep laboratory ingestion and cron
+   off. The migration itself locks both tables, but draining avoids an
+   external writer holding an incompatible lock order and causing the
+   finite lock timeout to abort the release.
+4. Obtain explicit approval for the gated migration step, then use the
+   current `deploy/eon/upgrade.sh` with its digest pin, mandatory
+   backup, `migrate --plan` review, and gated migrate. Do not edit
+   deploy files on the server, skip the final migration, or use
+   `--fake`.
+5. The S4 migration acquires `ACCESS EXCLUSIVE` on `patients_patient`
+   then `patients_patientrecordnumber`, before any preflight query,
+   with a finite `lock_timeout`; preflight and the index swap are one
+   atomic transaction. A timeout, deadlock, canonical collision, or
+   cache inconsistency aborts the whole migration without partial
+   schema changes.
+6. After migrate, confirm `patients.0008` is applied, the installed
+   `unique_patient_record_number_lifetime` index is the canonical
+   partial expression over non-invalidated rows, and the aggregate
+   audit is clean. Validate login and the strict health gate.
+7. Only then resume writers. Collection remains a separate decision;
+   nothing in S4 activates ingestion, cron, or laboratory writes.
+
+### Rollback and invalidations
+
+Prefer an application rollback compatible with the new schema; do not
+reverse data decisions. If the schema must return to S3, reverse S4
+removes the canonical partial index and reinstates the S3 textual
+partial constraint in one atomic Django schema operation. The 0008
+reverse function is `migrations.RunPython.noop`: it does not execute
+the forward activation preflight, the explicit D7 lock-acquisition
+routine, or its five-second `lock_timeout`. Django's schema DDL still
+takes the locks it requires, so plan the rollback as a separately
+approved, writer-drained procedure instead of assuming the forward
+preflight ran. The S3 reverse guard still refuses any reversal that
+would remove recorded invalidation metadata. Preserve every
+invalidation and its original number; never revalidate rows, delete
+metadata, or reintroduce unconditional reservation. If a number was
+legitimately reassigned after an invalidation, unconditional
+reservation can fail, so the partial form is the compatible fallback.
+
+Restoring a database backup is a separate owner-approved procedure,
+never an automatic upgrade step. Backup, migrate, and rollback
+execution each require explicit approval. No command in this runbook
+was executed by the implementation slice, and no test result is
+presented as evidence of real sanitation.
 
 ## Follow-up
 

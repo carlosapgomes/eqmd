@@ -17,6 +17,9 @@ from apps.labresults.tests.helpers import (
     make_user,
 )
 from apps.patients.models import Patient, PatientAdmission, PatientRecordNumber
+from apps.patients.tests.test_patient_record_constraint_database import (
+    _canonical_constraint_disabled,
+)
 
 
 class RecordNormalizationTests(TestCase):
@@ -102,27 +105,35 @@ class InpatientSelectionTests(TestCase):
         self.assertEqual(issues_by_id[no_adm_patient.pk], "missing_admission")
 
     def test_normalization_collision_across_retained_patients_rejected(self) -> None:
-        p1, _ = make_admitted_patient(
-            self.doctor, name="Primeiro", record_number="12-34"
-        )
-        p2, _ = make_admitted_patient(
-            self.doctor,
-            name="Segundo Retido",
-            record_number="1234",
-            status=Patient.Status.DISCHARGED,
-        )
-        p3, _ = make_admitted_patient(
-            self.doctor, name="Terceiro Sem Colisão", record_number="5678"
-        )
-        result = select_inpatient_contexts()
-        self.assertEqual([ctx.patient_id for ctx in result.selected], [p3.pk])
-        issues_by_id = {issue.patient_id: issue.reason_code for issue in result.issues}
-        self.assertEqual(issues_by_id[p1.pk], "record_collision")
-        self.assertNotIn(p2.pk, issues_by_id)
-        p1.refresh_from_db()
-        p2.refresh_from_db()
-        self.assertEqual(p1.current_record_number, "12-34")
-        self.assertEqual(p2.current_record_number, "1234")
+        # S4 canonical uniqueness rejects a second retained owner for
+        # hospital:1234. This fixture intentionally needs two retained claims
+        # so the selection collision branch is exercised; the index is dropped
+        # and restored to its actual canonical partial form inside this test
+        # transaction only, as the S4 audit fixtures already do.
+        with _canonical_constraint_disabled("12-34", "1234"):
+            p1, _ = make_admitted_patient(
+                self.doctor, name="Primeiro", record_number="12-34"
+            )
+            p2, _ = make_admitted_patient(
+                self.doctor,
+                name="Segundo Retido",
+                record_number="1234",
+                status=Patient.Status.DISCHARGED,
+            )
+            p3, _ = make_admitted_patient(
+                self.doctor, name="Terceiro Sem Colisão", record_number="5678"
+            )
+            result = select_inpatient_contexts()
+            self.assertEqual([ctx.patient_id for ctx in result.selected], [p3.pk])
+            issues_by_id = {
+                issue.patient_id: issue.reason_code for issue in result.issues
+            }
+            self.assertEqual(issues_by_id[p1.pk], "record_collision")
+            self.assertNotIn(p2.pk, issues_by_id)
+            p1.refresh_from_db()
+            p2.refresh_from_db()
+            self.assertEqual(p1.current_record_number, "12-34")
+            self.assertEqual(p2.current_record_number, "1234")
 
     def _invalidated_row(self, patient, record_number):
         return PatientRecordNumber.objects.create(

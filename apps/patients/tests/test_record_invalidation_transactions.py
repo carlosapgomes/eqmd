@@ -5,6 +5,7 @@ from unittest import mock
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
@@ -400,9 +401,17 @@ class InvalidationTransactionTests(TestCase):
 
 
 class ReverseGuardTests(TransactionTestCase):
-    """R1: reverse guard refuses rollback when invalidations exist."""
+    """R1/R5: reverse guard refuses rollback, S4 schema is restored."""
+
+    def _restore_canonical_schema(self) -> None:
+        """Reapply 0008 after the guard aborted a backward migration."""
+        executor = MigrationExecutor(connection)
+        executor.migrate(
+            [("patients", "0008_patientrecordnumber_canonical_identity")]
+        )
 
     def test_reverse_guard_refuses_and_preserves_schema(self):
+        self.addCleanup(self._restore_canonical_schema)
         # Create user/patient/record with invalidation via ORM (fields exist)
         user = _user("guarduser", is_superuser=True, is_staff=True, is_active=True)
         patient = Patient.objects.create(
@@ -418,7 +427,6 @@ class ReverseGuardTests(TransactionTestCase):
         import pathlib
         mig_path = pathlib.Path("apps/patients/migrations/0007_patientrecordnumber_invalidation.py")
         self.assertTrue(mig_path.exists(), "0007 migration missing")
-        from django.db.migrations.executor import MigrationExecutor
         executor = MigrationExecutor(connection)
         with self.assertRaises(RuntimeError):
             executor.migrate([("patients", "0006_patientrecordnumber_change_kind")])

@@ -38,6 +38,27 @@ invalidadas e unificar a identidade comparada.
   linha invalidada. Preservar decisões com guarda contra rollback destrutivo.
 - Preservar formato numérico remoto e checkpoints; não ativar ingestão/cron.
 
+### Esclarecimento de implementação (S4)
+
+- `patients.0007` instala os metadados/checks de invalidação e a reserva
+  parcial textual; `patients.0008` substitui essa reserva pela expressão
+  canônica compartilhada, mantendo o nome conhecido da constraint e a
+  condição `invalidated_at IS NULL`. A expressão protege ORM direto,
+  bulk e SQL de variantes com zeros iniciais ou separadores legados.
+- A migração final adquire `ACCESS EXCLUSIVE` em `patients_patient` e
+  depois em `patients_patientrecordnumber`, antes do preflight agregado,
+  com timeout finito; preflight e troca de índice são atômicos e um
+  timeout/deadlock/conflito aborta sem schema parcial. Escritores devem
+  ser drenados antes da janela; a ingestão e o cron permanecem off.
+- A release `0.13.1` implantada é a etapa intermediária S1-S3. S4 é uma
+  segunda release tagueada, após saneamento e autorização explícita do
+  owner, com backup e migrate gated no `deploy/eon/upgrade.sh` vigente.
+- Rollback compatível restaura a reserva parcial textual; a guarda
+  reversa S3 impede remover invalidações já gravadas. Nenhuma decisão é
+  revalidada ou apagada e a reserva incondicional antiga não retorna.
+- Este esclarecimento registra a implementação; o status Proposed, a
+  política e qualquer autorização de saneamento ou implantação não mudam.
+
 ## Alternativas Consideradas
 
 1. **Ignorar histórico e pacientes excluídos no sync**:

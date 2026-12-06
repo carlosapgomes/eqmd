@@ -1,8 +1,20 @@
-"""R1: shared record-identity parser and PostgreSQL expression parity."""
+"""R1/R2: shared record-identity parser and PostgreSQL expression parity."""
 
-from django.test import TestCase
+import importlib
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from types import ModuleType
+from unittest import mock
 
-from apps.patients.models import PatientRecordNumber
+from django.apps import apps as global_apps
+from django.db import OperationalError, close_old_connections, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase
+
+from apps.events.models import RecordNumberChangeEvent
+from apps.patients.models import Patient, PatientRecordNumber
 
 from ..services.record_identity.expressions import (
     record_identity_key_expression,
@@ -17,7 +29,9 @@ from ..services.record_identity.normalization import (
     record_remote_record,
 )
 from .test_patient_record_constraint_database import (
+    CONSTRAINT_NAME,
     _create_doctor,
+    _create_invalidated_record,
     _create_patient,
     _create_record,
 )
@@ -177,7 +191,7 @@ class SqlParityTests(TestCase):
 
     def test_sql_expression_groups_slash_and_zero_variants_together(self):
         first = _create_record(self.patient, "0012345/6", self.user, is_current=False)
-        second = _create_record(self.patient, "123456", self.user, is_current=False)
+        second = _create_invalidated_record(self.patient, "123456", self.user)
         try:
             identities = list(
                 PatientRecordNumber.objects.filter(pk__in=[first.pk, second.pk])
@@ -188,3 +202,244 @@ class SqlParityTests(TestCase):
             self.assertEqual(identities, ["hospital:123456", "hospital:123456"])
         finally:
             PatientRecordNumber.objects.filter(pk__in=[first.pk, second.pk]).delete()
+
+
+MIGRATION_NAME = "0008_patientrecordnumber_canonical_identity"
+
+
+def _load_s4_migration() -> ModuleType:
+    """Return the S4 migration module Django's executor loads."""
+    return importlib.import_module(f"apps.patients.migrations.{MIGRATION_NAME}")
+
+
+def _migrate_patients(target: str) -> None:
+    """Run the patients migration graph to ``target``."""
+    executor = MigrationExecutor(connection)
+    executor.migrate([("patients", target)])
+    executor.loader.build_graph()
+
+
+def _index_definition() -> str | None:
+    """Return the installed lifetime index definition, if any."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT indexdef FROM pg_indexes WHERE indexname = %s",
+            [CONSTRAINT_NAME],
+        )
+        row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def _raw_snapshot() -> dict:
+    """Raw assignment, cache, and event values that migration must preserve."""
+    records = PatientRecordNumber.objects.order_by("pk").values(
+        "pk", "record_number", "previous_record_number", "is_current"
+    )
+    patients = Patient.all_objects.order_by("pk").values("pk", "current_record_number")
+    events = RecordNumberChangeEvent.objects.order_by("pk").values(
+        "pk", "record_change_id", "new_record_number", "old_record_number"
+    )
+    return {"records": list(records), "patients": list(patients), "events": list(events)}
+
+
+def _assert_aggregate_abort(test, error, *forbidden: str) -> None:
+    """The preflight message carries counts and no values or identifiers."""
+    message = str(error).lower()
+    test.assertIn("1 canonical record-number collision group(s)", message)
+    test.assertIn("involving 2 row(s)", message)
+    for value in forbidden:
+        test.assertNotIn(value.lower(), message)
+
+
+@contextmanager
+def _share_lock_holder(table: str) -> Iterator[None]:
+    """Hold ACCESS SHARE on ``table`` from a separate connection."""
+    locked, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        close_old_connections()
+        try:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(f'LOCK TABLE "{table}" IN ACCESS SHARE MODE')
+                locked.set()
+                release.wait(10)
+        finally:
+            close_old_connections()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert locked.wait(5)
+    try:
+        yield
+    finally:
+        release.set()
+        thread.join()
+
+
+def _writer_waits_on_lock(pids: list[int]) -> bool:
+    """True when the writer's backend is blocked on a relation lock."""
+    if not pids:
+        return False
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = %s",
+            [pids[0]],
+        )
+        row = cursor.fetchone()
+    return bool(row and row[0])
+
+
+class CanonicalActivationPreflightTests(TestCase):
+    """R2: locks precede preflight, dirty data aborts, timeout is safe."""
+
+    def test_activation_locks_before_any_preflight_query(self):
+        migration = _load_s4_migration()
+        original = migration.preflight_canonical_activation
+        observed: dict[str, bool] = {}
+
+        def checking_preflight(apps):
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT c.relname, bool_or(l.mode = 'AccessExclusiveLock') "
+                    "FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+                    "WHERE l.pid = pg_backend_pid() AND l.granted "
+                    "AND c.relname IN ('patients_patient', "
+                    "'patients_patientrecordnumber') GROUP BY c.relname"
+                )
+                observed.update(dict(cursor.fetchall()))
+            original(apps)
+
+        with mock.patch.object(
+            migration, "preflight_canonical_activation", checking_preflight
+        ), transaction.atomic():
+            migration.activate_canonical_identity_constraint(
+                global_apps, connection.schema_editor()
+            )
+        self.assertEqual(
+            observed,
+            {
+                "patients_patient": True,
+                "patients_patientrecordnumber": True,
+            },
+        )
+
+
+class CanonicalMigrationExecutorTests(TransactionTestCase):
+    """R2/R3: real executor dirty/clean paths and raw-data preservation."""
+
+    def _restore_canonical_schema(self) -> None:
+        PatientRecordNumber.objects.all().delete()
+        Patient.all_objects.update(current_record_number="")
+        _migrate_patients(MIGRATION_NAME)
+
+    def test_executor_timeout_rolls_back_and_excludes_writers(self) -> None:
+        self.addCleanup(self._restore_canonical_schema)
+        _migrate_patients("0007_patientrecordnumber_invalidation")
+        migration, before = _load_s4_migration(), _index_definition()
+        with (
+            _share_lock_holder("patients_patientrecordnumber"),
+            mock.patch.object(migration, "LOCK_TIMEOUT", "100ms"),
+            self.assertRaises(OperationalError),
+        ):
+            _migrate_patients(MIGRATION_NAME)
+        self.assertEqual(_index_definition(), before)
+        applied = MigrationExecutor(connection).loader.applied_migrations
+        self.assertNotIn(("patients", MIGRATION_NAME), applied)
+
+        user = _create_doctor()
+        patient = _create_patient(user, "Writer Blocked")
+        entered, release = threading.Event(), threading.Event()
+        original = migration.preflight_canonical_activation
+
+        def paused_preflight(apps) -> None:
+            original(apps)
+            entered.set()
+            release.wait(10)
+
+        outcomes: list[str] = []
+        writer_pids: list[int] = []
+
+        def write_record() -> None:
+            close_old_connections()
+            try:
+                connection.ensure_connection()
+                writer_pids.append(connection.connection.get_backend_pid())
+                _create_record(patient, "LOCKED001", user)
+                outcomes.append("created")
+            except Exception as error:  # noqa: BLE001 - report writer outcome
+                outcomes.append(repr(error))
+            finally:
+                close_old_connections()
+
+        with mock.patch.object(
+            migration, "preflight_canonical_activation", paused_preflight
+        ):
+            path = threading.Thread(target=_migrate_patients, args=(MIGRATION_NAME,))
+            path.start()
+            self.assertTrue(entered.wait(10))
+            writer = threading.Thread(target=write_record)
+            writer.start()
+            deadline = time.monotonic() + 5
+            while (
+                not _writer_waits_on_lock(writer_pids)
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            self.assertTrue(_writer_waits_on_lock(writer_pids))
+            release.set()
+            path.join()
+            writer.join()
+        self.assertEqual(outcomes, ["created"])
+
+    def test_dirty_abort_then_clean_activation_preserves_raw_data(self):
+        self.addCleanup(self._restore_canonical_schema)
+        _migrate_patients("0007_patientrecordnumber_invalidation")
+        user = _create_doctor()
+        first_patient = _create_patient(user, "Dirty Alpha")
+        second_patient = _create_patient(user, "Dirty Beta")
+        first = _create_record(first_patient, "0012345/6", user)
+        second = _create_record(second_patient, "123456", user)
+        dirty_snapshot = _raw_snapshot()
+
+        with self.assertRaises(RuntimeError) as ctx:
+            _migrate_patients(MIGRATION_NAME)
+        _assert_aggregate_abort(
+            self,
+            ctx.exception,
+            "0012345/6",
+            str(first_patient.pk),
+            str(second_patient.pk),
+            first_patient.name,
+            second_patient.name,
+        )
+        self.assertEqual(_raw_snapshot(), dirty_snapshot)
+        self.assertNotIn("btrim", (_index_definition() or "").lower())
+
+        PatientRecordNumber.objects.filter(pk__in=[first.pk, second.pk]).delete()
+        clean_patient = _create_patient(user, "Clean Legacy")
+        clean = _create_record(clean_patient, "0012345/6", user)
+        clean.previous_record_number = "000-123"
+        clean.save(update_fields=["previous_record_number"])
+        clean_snapshot = _raw_snapshot()
+        _migrate_patients(MIGRATION_NAME)
+        self.assertEqual(_raw_snapshot(), clean_snapshot)
+        self.assertEqual(len(clean_snapshot["events"]), 1)
+        self.assertIn("btrim", (_index_definition() or "").lower())
+
+    def test_cache_inconsistency_aborts_before_schema_change(self):
+        self.addCleanup(self._restore_canonical_schema)
+        _migrate_patients("0007_patientrecordnumber_invalidation")
+        user = _create_doctor()
+        patient = _create_patient(user, "Cache Drift")
+        Patient.all_objects.filter(pk=patient.pk).update(
+            current_record_number="999999"
+        )
+        before = _index_definition()
+
+        with self.assertRaises(RuntimeError) as ctx:
+            _migrate_patients(MIGRATION_NAME)
+        message = str(ctx.exception).lower()
+        self.assertIn("cache inconsistency", message)
+        self.assertNotIn("999999", message)
+        self.assertNotIn(str(patient.pk), message)
+        self.assertEqual(_index_definition(), before)
