@@ -8,7 +8,7 @@ CSRF comes from Django middleware. All mutations go through
 
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 
@@ -55,7 +55,7 @@ def _context(request: object, record: PatientRecordNumber, **extra: object) -> d
     return context
 
 
-def invalidate_view(request: object, object_id: str) -> HttpResponse:
+def invalidate_view(request: HttpRequest, object_id: str) -> HttpResponse:
     """Confirm historical invalidation (no replacement)."""
     _require_active_superuser(request)
     record = get_object_or_404(PatientRecordNumber, pk=object_id)
@@ -79,8 +79,8 @@ def invalidate_view(request: object, object_id: str) -> HttpResponse:
     )
 
 
-def correct_view(request: object, object_id: str) -> HttpResponse:
-    """Confirm current correction with hospital or generated DUP target."""
+def correct_view(request: HttpRequest, object_id: str) -> HttpResponse:
+    """Confirm current correction with hospital or generated internal target."""
     _require_active_superuser(request)
     record = get_object_or_404(PatientRecordNumber, pk=object_id)
     if request.method == "POST":  # type: ignore[attr-defined]
@@ -96,7 +96,7 @@ def correct_view(request: object, object_id: str) -> HttpResponse:
                     if replacement_type == "hospital"
                     else None
                 ),
-                use_duplicate_destination=(replacement_type == "duplicate"),
+                replacement_type=replacement_type,
             )
         except ValidationError as exc:
             return render(

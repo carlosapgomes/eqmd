@@ -40,6 +40,7 @@ CPF, or CNS:
 - non-empty current caches with a missing, divergent, or multiple
   current assignment;
 - legacy separator rows as informational inventory only;
+- proven historical Firebase references as informational integration inventory;
 - separate counts for temporary (`TMP-`), duplicate (`DUP-`), voided,
   invalidated, hospital, and legacy rows.
 
@@ -167,6 +168,30 @@ cases covered by `test_record_identity_audit`.
 - The S3 migration (`patients.0007_*`) installs a reverse guard as its
   last forward operation: rollback first refuses while any
   `invalidated_at` is recorded, before any schema removal.
+
+## Preparation: historical integration references and generated TMP correction
+
+Historical Firebase push keys are not hospital numbers. The audit treats them
+as informational only when all three conditions hold: non-current assignment,
+key shape `-[A-Za-z0-9_-]{19}` after the explicit D2 external trim, and exact
+import reason `Firebase key (old registration number)` or
+`Importação inicial - chave do sistema antigo`. Their original values and
+legacy namespace reservation remain intact. Current keys, missing provenance,
+malformed keys and unrelated legacy formats still require review. Collisions
+and cache inconsistencies remain actionable independently of this inventory.
+No Firebase connection, reimport, deletion or automatic invalidation occurs.
+
+The active-superuser current-correction confirmation also offers an explicit
+server-generated `TMP-` destination when the definitive hospital number is not
+known. It ignores manually posted internal codes, requires a reason and CSRF,
+and uses the same atomic replacement/invalidation/cache/admin-audit transaction.
+The old raw value and clinical events are retained. Soft-deleted owners are not
+restored. Normal manual TMP entry stays forbidden; no leading-zero heuristic
+selects records for conversion. Existing hospital/DUP destinations remain valid.
+
+These tools prepare later owner-reviewed sanitation. Deployment and every real
+correction require separate approval; this preparation neither cleans production
+nor satisfies the S4 operational gate by itself.
 
 ## S1-S3 operational release (first main release, no S4)
 

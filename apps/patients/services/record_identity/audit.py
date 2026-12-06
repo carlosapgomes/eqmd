@@ -15,6 +15,9 @@ from apps.patients.services.record_identity.expressions import (
     record_identity_key_expression,
     record_kind_expression,
 )
+from apps.patients.services.record_identity.legacy_integration import (
+    is_imported_firebase_reference,
+)
 from apps.patients.services.record_identity.normalization import (
     KIND_DUPLICATE,
     KIND_HOSPITAL,
@@ -80,6 +83,7 @@ class AuditReport:
     invalidated_count: int = 0
     hospital_count: int = 0
     legacy_count: int = 0
+    legacy_integration_count: int = 0
     legacy_separator_count: int = 0
 
     @property
@@ -157,6 +161,7 @@ def _assignment_rows() -> list[dict]:
             "patient_id",
             "record_number",
             "is_current",
+            "change_reason",
             "invalidated_at",
             "audit_identity",
             "audit_kind",
@@ -254,7 +259,13 @@ def build_audit_report(*, include_names: bool = False) -> AuditReport:
                 report.legacy_separator_count += 1
         elif row["audit_kind"] == KIND_LEGACY:
             report.legacy_count += 1
-            report.unexpected_rows.append(finding)
+            if is_imported_firebase_reference(
+                row["record_number"], is_current=row["is_current"],
+                change_reason=row["change_reason"],
+            ):
+                report.legacy_integration_count += 1
+            else:
+                report.unexpected_rows.append(finding)
     return report
 
 
@@ -281,6 +292,7 @@ def format_audit_report(
             f"{report.multiple_current_count} multiple current)"
         ),
         f"legacy separator rows (informational): {report.legacy_separator_count}",
+        f"legacy integration references (informational): {report.legacy_integration_count}",
         (
             f"counts: temporary={report.temporary_count} "
             f"duplicate={report.duplicate_count} voided={report.voided_count} "

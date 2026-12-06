@@ -11,6 +11,8 @@
     <label><input type="radio" name="replacement_type" value="hospital" checked> Número hospitalar</label>
     <input type="text" name="new_record_number" inputmode="numeric" placeholder="Somente números">
     <label><input type="radio" name="replacement_type" value="duplicate"> Destino interno DUP- gerado pelo servidor</label>
+    <label><input type="radio" name="replacement_type" value="temporary"> Registro temporário TMP- gerado pelo servidor</label>
+    <p class="help">Escolha temporário somente se o número definitivo ainda for desconhecido. O código TMP- será gerado automaticamente; não digite um código.</p>
   </fieldset>
   <p>A atribuição antiga será invalidada e uma substituta criada na mesma transação, com auditoria.</p>
   <input type="submit" value="Confirmar correção">

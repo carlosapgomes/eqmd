@@ -116,23 +116,47 @@ def _generate_duplicate_destination() -> str:
             return candidate
 
 
-def _resolve_replacement(
-    *, new_record_number: str | None, use_duplicate_destination: bool
-) -> str:
-    """Resolve the replacement number; never accept manual DUP input."""
-    if use_duplicate_destination:
-        return _generate_duplicate_destination()
-    if not new_record_number:
-        raise ValidationError("Informe o novo número de prontuário.")
+def _replacement_mode(replacement_type: str | None, legacy_duplicate: bool) -> str:
+    """Preserve existing callers while rejecting ambiguous destination modes."""
+    mode = replacement_type if replacement_type is not None else (
+        "duplicate" if legacy_duplicate else "hospital"
+    )
+    if mode not in {"hospital", "duplicate", "temporary"} or (
+        legacy_duplicate and mode != "duplicate"
+    ):
+        raise ValidationError("Destino de correção inválido ou contraditório.")
+    return mode
+
+
+def _reject_reserved_destination(record_number: str) -> None:
     from apps.patients.services.patient_identity import (
         RECORD_NUMBER_CONFLICT_MESSAGE,
         find_record_number_conflict,
     )
 
+    if find_record_number_conflict(record_number) is not None:
+        raise ValidationError(RECORD_NUMBER_CONFLICT_MESSAGE)
+
+
+def _resolve_replacement(
+    *, new_record_number: str | None, use_duplicate_destination: bool,
+    replacement_type: str | None,
+) -> str:
+    """Only the server generates internal DUP/TMP correction destinations."""
+    mode = _replacement_mode(replacement_type, use_duplicate_destination)
+    if mode == "duplicate":
+        return _generate_duplicate_destination()
+    if mode == "temporary":
+        from apps.patients.services.temporary_record import (
+            generate_temporary_record_number,
+        )
+
+        return generate_temporary_record_number()
+    if not new_record_number:
+        raise ValidationError("Informe o novo número de prontuário.")
     normalized = normalize_new_record_number(new_record_number)
     validate_new_hospital_record_number(normalized)
-    if find_record_number_conflict(normalized) is not None:
-        raise ValidationError(RECORD_NUMBER_CONFLICT_MESSAGE)
+    _reject_reserved_destination(normalized)
     return normalized
 
 
@@ -144,6 +168,7 @@ def correct_current_assignment(
     reason: str,
     new_record_number: str | None = None,
     use_duplicate_destination: bool = False,
+    replacement_type: str | None = None,
 ) -> PatientRecordNumber:
     """Atomically replace the current assignment and invalidate the old.
 
@@ -156,6 +181,7 @@ def correct_current_assignment(
     replacement = _resolve_replacement(
         new_record_number=new_record_number,
         use_duplicate_destination=use_duplicate_destination,
+        replacement_type=replacement_type,
     )
     locked = _lock_assignment(assignment)
     if locked.invalidated_at is not None:
@@ -164,18 +190,10 @@ def correct_current_assignment(
         raise ValidationError(
             "Apenas a atribuição atual pode ser corrigida com substituição."
         )
-    # Revalidate replacement against the locked state (stale/conflict).
-    if not use_duplicate_destination:
-        from apps.patients.services.patient_identity import (
-            RECORD_NUMBER_CONFLICT_MESSAGE,
-            find_record_number_conflict,
-        )
-
-        if find_record_number_conflict(replacement) is not None:
-            raise ValidationError(RECORD_NUMBER_CONFLICT_MESSAGE)
+    # Revalidate every destination, including generated ones, under the lock.
+    _reject_reserved_destination(replacement)
     patient = Patient.all_objects.select_for_update().get(pk=locked.patient_id)
     previous_number = locked.record_number
-    # Prepare replacement: create the new current row first.
     new_record = PatientRecordNumber.objects.create(
         patient=patient,
         record_number=replacement,
