@@ -99,5 +99,5 @@ invalidadas e unificar a identidade comparada.
   revalidação automática ou exclusão de metadados.
 - Expor PHI: agregados por padrão, detalhes explícitos apenas em console privado.
 
-[proposal]: ../../openspec/changes/harden-patient-record-identity/proposal.md
-[design]: ../../openspec/changes/harden-patient-record-identity/design.md
+[proposal]: ../../openspec/changes/archive/2026-12-06-harden-patient-record-identity/proposal.md
+[design]: ../../openspec/changes/archive/2026-12-06-harden-patient-record-identity/design.md

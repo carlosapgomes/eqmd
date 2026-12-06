@@ -218,10 +218,11 @@ in patient create and profile-update interfaces.
 
 ### Requirement: Lifetime reservation of hospital record numbers
 
-The system SHALL reserve every persisted hospital record number globally for its
-entire retained history. The canonical comparison SHALL ignore leading and
-trailing whitespace and letter case and SHALL include current, historical, and
-soft-deleted patient records.
+The system SHALL reserve every non-invalidated hospital record assignment
+throughout retained history, including soft-deleted owners. Hospital identity
+comparison SHALL ignore supported legacy presentation separators and leading
+zeros. Controlled internal identifiers SHALL remain distinct from hospital
+numbers. Explicitly invalidated assignments SHALL NOT reserve their old number.
 
 #### Scenario: Current record number owned by another patient is rejected
 
@@ -233,7 +234,7 @@ soft-deleted patient records.
 
 #### Scenario: Historical record number cannot be reused
 
-- **GIVEN** a record number exists as a historical assignment
+- **GIVEN** a record number exists as a non-invalidated historical assignment
 - **WHEN** any patient creation or record-change flow submits its canonical
   equivalent
 - **THEN** the form is invalid
@@ -241,7 +242,7 @@ soft-deleted patient records.
 
 #### Scenario: Same patient cannot reactivate an old number
 
-- **GIVEN** a patient has a historical record number
+- **GIVEN** a patient has a non-invalidated historical record number
 - **WHEN** a user tries to assign its canonical equivalent again to that same
   patient
 - **THEN** the form is invalid
@@ -249,7 +250,7 @@ soft-deleted patient records.
 
 #### Scenario: Soft-deleted patient keeps record numbers reserved
 
-- **GIVEN** a record number belongs to a soft-deleted patient
+- **GIVEN** a non-invalidated record number belongs to a soft-deleted patient
 - **WHEN** another patient creation or record-change flow submits its canonical
   equivalent
 - **THEN** the form is invalid
@@ -272,11 +273,34 @@ soft-deleted patient records.
 - **AND** the other receives the known duplicate-record outcome
 - **AND** the database contains exactly one assignment for that canonical key
 
+#### Scenario: Slash and zero variants identify the same hospital number
+
+- **GIVEN** a valid retained assignment stores "0012345/6"
+- **WHEN** another creation or replacement submits "123456"
+- **THEN** the assignment is rejected as reserved, including under concurrency
+- **AND** the stored historical value is not rewritten
+
+#### Scenario: Explicit invalidation releases an erroneous claim
+
+- **GIVEN** the owner invalidated an erroneous historical assignment
+- **AND** no other non-invalidated assignment reserves its hospital identity
+- **WHEN** the rightful patient's creation or replacement submits that number
+- **THEN** the invalidated line alone does not block assignment
+- **AND** the original erroneous claim remains visible in audit history
+
+#### Scenario: Internal and voided identifiers are not hospital aliases
+
+- **WHEN** identity checks inspect temporary, duplicate or legacy void markers
+- **THEN** their embedded digits are not interpreted as hospital numbers
+- **AND** their controlled internal reservation remains separate
+
 ### Requirement: Record-number history is immutable in ordinary flows
 
 The system SHALL preserve persisted record-number assignments as audit history.
 Ordinary application and admin flows SHALL create a new assignment for a change
-and SHALL NOT mutate or delete the assigned number.
+and SHALL NOT mutate or delete the assigned number. An explicit owner-only
+administrative invalidation SHALL preserve the original number and patient,
+record its decision separately, and remove only that assignment's reservation.
 
 #### Scenario: Existing assignment number cannot be edited
 
@@ -290,16 +314,18 @@ and SHALL NOT mutate or delete the assigned number.
 - **GIVEN** a persisted current or historical record-number assignment
 - **WHEN** a user or admin invokes an ordinary delete action
 - **THEN** deletion is rejected
-- **AND** the number remains reserved
+- **AND** non-invalidated assignments remain reserved
 
 ### Requirement: Safe activation of the global record constraint
 
-The system SHALL add the global canonical record-number constraint only after a
-non-mutating preflight confirms that no current or historical collisions remain.
+The system SHALL activate canonical reservation uniqueness only after a
+non-mutating preflight confirms no non-invalidated assignment collisions or
+inconsistent current caches remain. The check and activation SHALL prevent
+intervening writes. Dirty data SHALL NOT be merged, deleted or reformatted.
 
 #### Scenario: Dirty database blocks constraint activation
 
-- **GIVEN** two retained assignments share a canonical record-number key
+- **GIVEN** two non-invalidated assignments share a canonical record-number key
 - **WHEN** the constraint migration is applied
 - **THEN** the migration aborts before changing the schema
 - **AND** it reports aggregate collision counts without exposing record numbers
@@ -308,10 +334,46 @@ non-mutating preflight confirms that no current or historical collisions remain.
 
 #### Scenario: Clean database activates constraint
 
-- **GIVEN** all retained record-number assignments have distinct canonical keys
+- **GIVEN** all non-invalidated assignments have distinct canonical keys
+- **AND** current caches match their assignments
 - **WHEN** the constraint migration is applied
 - **THEN** the global PostgreSQL constraint is created
 - **AND** existing assignments remain otherwise unchanged
+
+#### Scenario: Canonical activation does not require legacy reformatting
+
+- **GIVEN** a valid unique legacy number contains a slash or leading zeros
+- **WHEN** canonical uniqueness is activated
+- **THEN** activation succeeds without changing that stored number
+
+#### Scenario: Current cache inconsistency blocks activation
+
+- **GIVEN** a nonempty current cache has no matching valid current assignment
+- **WHEN** canonical uniqueness activation is attempted
+- **THEN** activation aborts with aggregate diagnostics
+- **AND** the preflight does not repair the cache
+
+#### Scenario: Writers cannot intervene in preflight and activation
+
+- **WHEN** final constraint activation inspects retained assignments and current
+  caches
+- **THEN** its transaction blocks writes to both sets of data through activation
+- **AND** lock timeout or deadlock aborts without partial schema changes
+
+#### Scenario: Destructive rollback refuses recorded invalidations
+
+- **GIVEN** any assignment has an invalidation decision
+- **WHEN** reversal would remove its invalidation metadata
+- **THEN** reversal is refused before removing metadata or changing constraints
+- **AND** every recorded decision remains intact
+
+#### Scenario: Administrative correction is available before final activation
+
+- **GIVEN** legacy canonical collisions require owner decisions
+- **WHEN** rollout is prepared
+- **THEN** an intermediate version provides audit and administrative correction
+- **AND** final canonical activation waits for those decisions and revalidation
+- **AND** ingestion remains disabled during the transition
 
 ### Requirement: Audited consolidation of record-number collisions
 
@@ -322,8 +384,8 @@ applied.
 
 #### Scenario: Discovery reports collision groups
 
-- **GIVEN** retained `PatientRecordNumber` rows whose canonical
-  `Lower(Trim(record_number))` values collide
+- **GIVEN** non-invalidated retained assignments whose shared canonical
+  reservation identities collide
 - **WHEN** the consolidation discovery runs
 - **THEN** it reports the number of collision groups and involved rows in
   aggregate
@@ -383,18 +445,27 @@ applied.
 - **AND** the lifetime constraint migration remains applicable only against
   databases whose aggregate collision count is zero
 
+#### Scenario: Consolidation plans do not silently reuse old comparison keys
+
+- **GIVEN** a saved plan was authored against a previous canonical comparison
+- **WHEN** its group keys or assignment membership no longer match discovery
+- **THEN** execution refuses the stale plan before mutation
+- **AND** a new owner-reviewed plan is required
+
 ### Requirement: Record numbers must contain at least one alphanumeric character
 
-The system SHALL reject record numbers that contain no letter or digit
-(placeholder-only values such as `---`), at form validation, at the managed
-renumber flow, and at consolidation plan validation.
+The system SHALL reject placeholder-only record values in trusted legacy and
+consolidation validation. New manual hospital-number inputs SHALL instead meet
+the digits-only entry requirement and its reserved-prefix rules; the legacy
+alphanumeric base rule SHALL NOT authorize letters or punctuation in those
+inputs. Retained legacy values SHALL NOT be reformatted by these validations.
 
 #### Scenario: Form rejects placeholder-only record number
 
 - **WHEN** a user submits a record number containing only punctuation (for
   example `---`) through any patient or record-number form
-- **THEN** validation fails with a clear message stating the number must contain
-  at least one letter or digit
+- **THEN** validation fails with a clear digits-only hospital-number message
+- **AND** no partial patient or assignment is saved
 
 #### Scenario: Managed renumber flow rejects placeholder-only value
 
@@ -519,3 +590,306 @@ temporary current record number SHALL be excluded.
 - **WHEN** the dashboard is rendered
 - **THEN** only patients whose current record number starts with the
   temporary prefix are listed
+
+### Requirement: Classified record-number transitions
+
+The system SHALL record one transition classification for each new assignment:
+initial, temporary regularization, hospital update or error correction.
+Legacy assignments SHALL retain an explicit unknown classification rather than
+having their cause inferred from free text. Classification SHALL NOT itself
+invalidate a previous assignment.
+
+#### Scenario: Initial definitive or temporary creation
+
+- **WHEN** an authorized user creates a patient using a definitive number or
+  the controlled temporary generator
+- **THEN** the initial assignment has the initial classification
+- **AND** the temporary identifier remains recognizable as internal
+
+#### Scenario: Temporary regularization
+
+- **GIVEN** a patient currently uses a generated temporary number
+- **WHEN** an authorized user assigns a definitive hospital number
+- **THEN** the transition is classified as temporary regularization
+- **AND** the previous temporary line remains retained and non-current
+
+#### Scenario: Hospital updates a legitimate number
+
+- **WHEN** an authorized user records a new hospital number for the patient
+- **THEN** the transition is classified as hospital update
+- **AND** the previous legitimate assignment continues reserving its identity
+- **AND** neither number's previous validity is inferred from search success
+
+#### Scenario: Classification cannot bypass correction authorization
+
+- **WHEN** a non-superuser submits an error-correction classification through
+  a normal record-change request or generic admin edit
+- **THEN** the request cannot invalidate or release any assignment
+- **AND** persisted transition classification cannot be edited generically
+
+#### Scenario: Legacy transition cause remains unknown
+
+- **WHEN** existing assignments receive the new classification metadata
+- **THEN** their cause is unknown
+- **AND** their original numbers, reasons and events remain unchanged
+
+### Requirement: Digits-only new hospital record entries
+
+The system SHALL accept only 3..50 ASCII digits containing at least one nonzero
+digit for new manual hospital numbers in creation, replacement, regularization
+and administrative correction. Slash and other separators SHALL be rejected,
+not silently sanitized. Reserved temporary-prefix diagnostics SHALL precede
+generic numeric errors. Controlled internal identifiers and unchanged legacy
+values SHALL retain separate supported paths.
+
+#### Scenario: User submits the hospital display slash
+
+- **WHEN** a new hospital-number entry contains "1234567/8"
+- **THEN** validation rejects it before any write
+- **AND** help explains using "12345678", including the final digit
+
+#### Scenario: New all-zero identifiers are rejected
+
+- **WHEN** a new manual hospital number contains only zeros
+- **THEN** server validation rejects it before any write
+- **AND** the message explains that a hospital number cannot contain only zeros
+- **AND** a nonzero number such as "000123" is not rejected for leading zeros
+
+#### Scenario: Reserved temporary prefix retains its specific diagnostic
+
+- **WHEN** a manually entered hospital number starts with TMP-, in any case
+- **THEN** validation reports the reserved temporary-prefix message before a
+  generic digits-only error
+- **AND** no assignment is saved
+
+#### Scenario: Quick replacement exposes the actionable validation error
+
+- **WHEN** quick replacement or temporary regularization rejects a slash or
+  another invalid hospital number
+- **THEN** the user sees the applicable validation message and entry guidance
+- **AND** the current assignment remains unchanged
+
+#### Scenario: Numeric keyboard is not the security boundary
+
+- **WHEN** a caller bypasses browser controls and submits letters, punctuation,
+  internal whitespace, scientific notation or non-ASCII digits
+- **THEN** server-side entry validation rejects the number
+- **AND** no partial patient or replacement is saved
+
+#### Scenario: Every manual entry surface explains the same rule
+
+- **WHEN** creation, normal replacement, quick replacement, regularization
+  or administrative correction is displayed
+- **THEN** its hospital-number input is text with a numeric keyboard hint
+- **AND** accessible help says to omit the hospital's slash and keep all digits
+- **AND** obsolete alphanumeric hospital examples are not offered
+
+#### Scenario: Existing formatted record remains readable and editable in context
+
+- **GIVEN** a retained assignment contains a slash
+- **WHEN** its history is read or permitted unrelated metadata is edited
+- **THEN** its original number remains unchanged
+- **AND** the user is not forced to replace it merely to edit metadata
+
+#### Scenario: Internal identifiers are not manually typed hospital numbers
+
+- **WHEN** a user manually types a TMP or DUP identifier as a hospital number
+- **THEN** entry is rejected
+- **AND** server-generated temporaries and the trusted duplicate procedure
+  remain available without accepting arbitrary alphanumeric hospital numbers
+
+### Requirement: Owner-only audited assignment invalidation
+
+The system SHALL provide explicit Django admin correction only for an active
+authenticated superuser. It SHALL preserve original assignment identity,
+patient, reason and events, recording server-side actor, time and a mandatory
+invalidation reason separately. Ordinary staff permissions SHALL NOT authorize
+invalidation, reassignment or editing its audit metadata.
+
+#### Scenario: Owner invalidates an already historical erroneous assignment
+
+- **GIVEN** a non-current assignment was incorrectly attached to a patient
+- **WHEN** the superuser confirms invalidation with a nonempty reason
+- **THEN** the assignment is marked invalidated without changing its number
+- **AND** its current successor and patient cache remain unchanged
+- **AND** the decision and administrative audit record commit together
+
+#### Scenario: Current correction succeeds atomically
+
+- **GIVEN** the current number belongs to another patient
+- **WHEN** the owner confirms a valid replacement and correction reason
+- **THEN** one replacement becomes current with error-correction classification
+- **AND** the erroneous old assignment becomes non-current and invalidated
+- **AND** the current cache agrees with the replacement
+- **AND** all changes and administrative audit commit atomically
+
+#### Scenario: Retained duplicate uses a controlled internal replacement
+
+- **GIVEN** the owner identifies a retained duplicate patient, including one
+  already soft-deleted
+- **WHEN** the owner explicitly chooses the generated duplicate identifier
+  destination while correcting its current claim
+- **THEN** a unique internal DUP identifier replaces the erroneous current claim
+- **AND** its current cache is updated even when soft-deleted
+- **AND** no clinical content or patient is merged, deleted or transferred
+
+#### Scenario: Another claim is not invalidated automatically
+
+- **GIVEN** other historical assignments also claim the same hospital number
+- **WHEN** the owner corrects one selected assignment
+- **THEN** the other assignments remain unchanged
+- **AND** remaining claims are shown for separate review
+
+#### Scenario: Forged or unauthorized correction is rejected
+
+- **WHEN** an anonymous user, inactive user or staff non-superuser submits
+  a correction request or forged validity fields
+- **THEN** no assignment, cache or audit metadata changes
+- **AND** server authorization does not rely on hiding the admin button
+
+#### Scenario: Stale confirmation or conflicting destination
+
+- **WHEN** the current assignment changed after confirmation was opened or
+  the replacement is reserved or persistence fails
+- **THEN** the operation refuses stale state or rolls back completely
+- **AND** no invalidated current line, partial replacement or partial audit remains
+
+#### Scenario: Generic administrative creation and reactivation are closed
+
+- **WHEN** a user with ordinary add or change permissions submits generic
+  administrative creation or edits a retained assignment's owner, current flag,
+  previous number, classification or audit actors
+- **THEN** creation is unavailable and protected fields cannot be changed
+- **AND** making an old assignment current cannot deactivate the real current
+  assignment as a hidden side effect
+
+#### Scenario: Invalidated assignment cannot be edited ordinarily
+
+- **GIVEN** an assignment has been invalidated
+- **WHEN** an otherwise permitted user requests its ordinary edit page or POSTs
+  changes to its original reason or effective date
+- **THEN** the ordinary edit request is denied with HTTP 403
+- **AND** the admin treats the assignment as read-only and its card has no edit
+  action
+- **AND** the original reason, date and invalidation decision remain unchanged
+
+#### Scenario: Soft-deleted correction survives uncached relation access
+
+- **GIVEN** a retained duplicate patient is soft-deleted
+- **WHEN** the owner opens and confirms correction using freshly loaded objects
+- **THEN** the administrative page, audit and record-change event succeed
+- **AND** the replacement and denormalized current cache agree
+- **AND** no restoration of the patient is required
+
+#### Scenario: Repeated invalidation preserves the first decision
+
+- **GIVEN** an assignment was already invalidated
+- **WHEN** invalidation is requested again
+- **THEN** the original actor, timestamp and reason are not overwritten
+- **AND** no extra correction or reactivation is performed
+
+#### Scenario: Historical display distinguishes invalidation from renumbering
+
+- **WHEN** patient history or its record-change card shows an invalidated claim
+- **THEN** it is explicitly labeled as invalidated by error
+- **AND** the original number and historical event content remain recoverable
+- **AND** no clinical event is hard-deleted or rewritten to conceal the mistake
+
+### Requirement: Read-only retrospective record audit
+
+The system SHALL provide audit_patient_record_numbers to inspect retained
+assignments and current caches with the shared identity rules. It SHALL report
+canonical collisions, unexpected formats and inconsistent current state without
+writes or network access. Legacy slash formatting alone SHALL be informational,
+not a request to rewrite data.
+
+#### Scenario: Aggregate audit protects identity information
+
+- **WHEN** the command runs without detail flags
+- **THEN** output contains aggregate category counts and no names, numbers,
+  patient or assignment identifiers, CPF or CNS
+- **AND** temporary, duplicate, voided and invalidated rows are counted separately
+
+#### Scenario: Operator explicitly requests private detail
+
+- **WHEN** the command runs with --show-records
+- **THEN** it may print affected record values and identifiers for review
+- **AND** names appear only with --show-patients
+- **AND** neither option prints CPF, CNS or clinical exam values
+
+#### Scenario: All retained owners are inspected
+
+- **GIVEN** current, historical and soft-deleted owners have equivalent numbers
+- **WHEN** the audit runs
+- **THEN** non-invalidated claims are grouped by canonical identity
+- **AND** repeated rows for one patient are distinguished from different owners
+- **AND** invalidated or void-marker claims do not recreate hospital ownership
+
+#### Scenario: All-zero legacy numbers are findings rather than rewrites
+
+- **GIVEN** a non-invalidated retained hospital number consists only of zeros
+- **WHEN** the retrospective audit runs
+- **THEN** it reports an actionable legacy anomaly with nonzero finding status
+- **AND** it preserves the raw value and its conservative reservation
+- **AND** no assignment is automatically invalidated
+
+#### Scenario: Invalidated malformed values remain historical inventory
+
+- **GIVEN** an explicitly invalidated assignment retains an all-zero or
+  otherwise unexpected original number
+- **WHEN** the retrospective audit runs
+- **THEN** that value is included only in invalidated historical inventory
+- **AND** its preserved format alone does not cause actionable finding status
+
+#### Scenario: Preview performs no hidden persistence
+
+- **WHEN** the command completes successfully or reports findings
+- **THEN** assignments, caches, users, events, histories and checkpoints are
+  unchanged
+- **AND** no source API, cache invalidation, automatic file or execution plan
+  is created
+
+#### Scenario: Findings and failures have explicit status
+
+- **WHEN** actionable collisions, unexpected formats or inconsistent current
+  state are found
+- **THEN** the command exits nonzero with aggregate category diagnostics
+- **AND** formatting-only inventory does not by itself cause a failing status
+- **AND** an operational failure is distinguished from a completed audit
+
+### Requirement: Canonical exact record lookup preserves ownership validity
+
+The system SHALL resolve exact hospital-record lookups using the shared numeric
+identity, independent of legacy slash presentation or leading zeros. It SHALL
+NOT identify a patient through an invalidated claim or silently select one
+patient when multiple valid owners remain.
+
+#### Scenario: Search input includes legacy presentation
+
+- **GIVEN** one valid retained assignment stores "0012345/6"
+- **WHEN** an authorized exact lookup searches "123456" or "0012345/6"
+- **THEN** both identify that valid owner under existing disclosure permissions
+- **AND** the stored assignment is not reformatted
+
+#### Scenario: Repeated equivalent rows for one patient have one owner
+
+- **GIVEN** two non-invalidated equivalent rows belong to the same patient
+- **WHEN** an exact record lookup runs
+- **THEN** it returns HTTP 200 for that single owner, prioritizing its current
+  assignment where applicable
+- **AND** the audit still reports the duplicate rows for uniqueness activation
+
+#### Scenario: Voided markers do not resolve an exact hospital identity
+
+- **WHEN** lookup input contains a legacy void marker in any letter case
+- **THEN** the response is HTTP 200 with found=false
+- **AND** embedded digits are not used to identify a hospital patient
+
+#### Scenario: Exact lookup has conflicting owners or only invalidated claims
+
+- **WHEN** the exact identity has multiple valid owners or only invalidated
+  claims
+- **THEN** lookup reports ambiguity with HTTP 409, found=false and
+  error=record_collision, or absence with the existing HTTP 200 found=false
+- **AND** it never asserts ownership from the first matching row
+- **AND** ambiguous responses do not disclose a list of patient identities

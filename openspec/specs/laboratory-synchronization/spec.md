@@ -29,16 +29,18 @@ status SHALL NOT be included.
 
 ### Requirement: Safe record matching and local admission boundary
 
-The system SHALL match by validated numeric record, preserving leading zeros,
-and use the current EquipeMed admission timestamp as a strict release boundary.
-Invalid or ambiguous identity or admission data SHALL be reported without
-approximate matching or an invented temporal boundary.
+The system SHALL query the valid current numeric record and use the current
+local admission timestamp as a strict release boundary. Local ambiguity checks
+SHALL share patient identity rules, ignoring legacy separators and leading
+zeros and excluding explicitly invalidated claims. Numeric API formatting SHALL
+remain compatible, preserving leading zeros in requests and response validation.
 
 #### Scenario: Numeric record normalization
 
 - **WHEN** a valid local record contains presentation separators
 - **THEN** the API receives its normalized numeric textual form
-- **AND** leading zeros remain significant
+- **AND** leading zeros remain preserved in the API request, not distinct
+  local ownership identities
 - **AND** the stored EquipeMed record is not rewritten
 
 #### Scenario: Invalid local prerequisites
@@ -51,8 +53,8 @@ approximate matching or an invented temporal boundary.
 
 #### Scenario: Normalization collision
 
-- **WHEN** distinct retained patients own numbers that normalize to the same
-  remote record, such as “12-34” and “1234”
+- **WHEN** distinct retained patients have non-invalidated claims to the same
+  canonical hospital identity, including separator and leading-zero variants
 - **THEN** synchronization refuses the ambiguous association
 - **AND** it does not modify either patient's identity or results
 
@@ -62,6 +64,45 @@ approximate matching or an invented temporal boundary.
 - **WHEN** a result is released before B, exactly at B, or after B
 - **THEN** only the result strictly after B is eligible
 - **AND** comparison uses timezone-aware instants, not calendar-day rounding
+
+#### Scenario: Invalidated typo no longer blocks the rightful current owner
+
+- **GIVEN** one patient's erroneous historical claim was explicitly invalidated
+- **AND** another patient's valid current claim has no other valid conflicting
+  owner and satisfies admission prerequisites
+- **WHEN** selection and dry-run execute
+- **THEN** the invalidated claim does not cause record_collision
+- **AND** no identity, result or checkpoint is modified by dry-run
+
+#### Scenario: Legitimate historical and deleted-owner claims still block
+
+- **GIVEN** a non-invalidated historical or soft-deleted owner's claim conflicts
+  with the selected patient's current identity
+- **WHEN** selection runs
+- **THEN** it reports record_collision without querying that patient
+- **AND** neither old age nor deletion is treated as invalidation
+
+#### Scenario: Only the valid current hospital number is queried
+
+- **GIVEN** a patient has legitimate historical aliases and a current number
+- **WHEN** synchronization runs
+- **THEN** it queries only the current number
+- **AND** it does not fall back to old numbers on not-found or expand collection
+- **AND** temporary, duplicate and void-marker identifiers are not queried
+
+#### Scenario: Missing or divergent current assignment does not use a cache
+
+- **GIVEN** a nonempty current cache has no valid matching current assignment
+- **WHEN** synchronization validates the patient
+- **THEN** it reports an invalid local context and performs no source query
+- **AND** it does not treat the denormalized cache as an alternative identifier
+
+#### Scenario: Invalidated current data never falls back to a stale cache
+
+- **GIVEN** inconsistent data presents an invalidated current assignment
+- **WHEN** synchronization validates the patient
+- **THEN** it refuses the invalid local context
+- **AND** it does not query an old cached number as a substitute
 
 ### Requirement: Latest eligible release on initial import
 
@@ -242,6 +283,20 @@ A status change alone SHALL NOT delete results or reset a valid context.
 
 - **WHEN** the patient returns to Internado without changing record/admission
 - **THEN** synchronization resumes its saved incremental checkpoint
+
+#### Scenario: Correction happens while results are being fetched
+
+- **GIVEN** a valid local context was selected before a source call
+- **WHEN** the owner corrects its current assignment before commit
+- **THEN** pre-commit validation rejects the previous context
+- **AND** that result unit and checkpoint are not committed
+- **AND** the next run uses the new valid current context
+
+#### Scenario: Unrelated erroneous history is invalidated
+
+- **GIVEN** the selected current record and admission remain valid and unchanged
+- **WHEN** an unrelated historical claim is invalidated
+- **THEN** that fact alone does not reset the selected context or cursor
 
 ### Requirement: Scheduled command and non-mutating preview
 
