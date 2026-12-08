@@ -3,6 +3,13 @@
 # Usage: EQMD_APP_DIR=/srv/apps/eqmd ./upgrade.sh <vX.Y.Z | ghcr.io/...:vX.Y.Z | sha256:...> [--yes]
 # Tags are RESOLVED to a digest up front (shown at the gate); the compose
 # always receives the immutable digest, never the mutable tag.
+# Order: lock -> digest coherence -> preflight -> backup -> compose gate ->
+# pull -> migrate (gated, with the NEW image, BEFORE up -d) -> up -d ->
+# collectstatic -> strict health gate. Migrating before up -d avoids serving
+# the new code against the old schema (v0.15.0 on 2026-12-08: two HTTP 500
+# on timelines during the 36 s between up -d and the gated migrate). Safe
+# because this stack's schema is forward-only (old app + new schema is the
+# tolerated rollback state); non-additive migrations use the cutover runbook.
 set -euo pipefail
 umask 077
 
@@ -92,6 +99,7 @@ ROLLBACK (digest atual registrado: $OLD_DIGEST):
   docker compose -f $COMPOSE --env-file $ENV_FILE up -d
   docker compose -f $COMPOSE --env-file $ENV_FILE --profile ops run --rm init
   # (init recompoe os estaticos da versao anterior; valide login e /health/)
+  # (se a falha ocorreu antes do up -d, o up -d acima nao recria nada)
   # schema e forward-only: restaure backup apenas com procedimento dedicado
   # (cutover/rollback.md); backup desta execucao: $EV
 EOF
@@ -135,21 +143,22 @@ dc pull 2>&1 | tee "$EV/pull.log"
 docker image inspect "ghcr.io/carlosapgomes/eqmd@$NEW_DIGEST" \
   --format 'puxado: {{index .RepoDigests 0}}' | tee -a "$EV/pull.log"
 
-echo "== 4. up -d (recria servicos alterados) =="
-dc up -d 2>&1 | tee "$EV/up.log"
-
-echo "== 5. estaticos =="
-dc --profile ops run --rm init >"$EV/init.log" 2>&1 || fail "init/collectstatic falhou"
-
-echo "== 6. migrate (gated) =="
+echo "== 4. migrate (gated; roda ANTES do up -d, com a imagem nova) =="
 dc --profile ops run --rm migrate sh -c \
   'python manage.py migrate --plan' | tee "$EV/migrate-plan.txt"
 if grep -q "No planned migration operations" "$EV/migrate-plan.txt"; then
   echo "   sem migrations pendentes"
 else
-  gate "   aplicar migrations AGORA?" || fail "abortado antes do migrate"
+  gate "   aplicar migrations AGORA (antes do up -d)?" \
+    || fail "abortado antes do migrate"
   dc --profile ops run --rm migrate | tee "$EV/migrate-run.log"
 fi
+
+echo "== 5. up -d (recria servicos alterados) =="
+dc up -d 2>&1 | tee "$EV/up.log"
+
+echo "== 6. estaticos =="
+dc --profile ops run --rm init >"$EV/init.log" 2>&1 || fail "init/collectstatic falhou"
 
 echo "== 7. health gate (estrito) =="
 HEALTHY=0

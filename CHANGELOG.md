@@ -6,6 +6,15 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed — deploy
+
+- `deploy/eon/upgrade.sh` aplica a migration gated **antes** do `up -d`
+  (com a imagem nova, enquanto o container antigo ainda atende). Na v0.15.0
+  a ordem inversa deixou o código novo atendendo contra o schema antigo por
+  36 s (dois HTTP 500 em timelines). Seguro pelo schema forward-only da
+  stack; migrações não aditivas continuam no runbook dedicado. Runbook
+  atualizado com a justificativa.
+
 ## [0.15.0] - 2026-12-08
 
 ### Added — agrupamento clínico e card colapsável dos resultados laboratoriais
@@ -61,6 +70,11 @@ external_result_id)` e um renderizador para card, cópia e detalhe; item sem
   anterior, sem reverter schema. O agrupamento só passa a exibir cabeçalhos
   quando o hgproxy entregar a classificação clínica; até lá os itens aparecem
   sem grupo, ordenados por nome como antes, e o collapse do card já vale.
+- Evidência de produção consolidada no Evidence Pack: implantação no eon em
+  2026-12-08 (execução `20261208T173633Z`), rodada laboratorial das 18:30
+  com `failed=0`/`exit=0` e o paciente `00…` em `ready`; o incidente da
+  janela de 36 s entre `up -d` e migrate está registrado e motivou a ordem
+  nova do `upgrade.sh` (ver Unreleased).
 
 ## [0.14.1] - 2026-12-07
 
