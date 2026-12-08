@@ -83,12 +83,13 @@ async function assertDetailParity(page, longCard, expectedCopy, runRoot, check) 
   await longCard.locator('a[href*="/labresults/release/"]').first().click();
   await page.waitForURL(/\/labresults\/release\//, { timeout: 30000 });
   const detail = await page.evaluate(() => {
-    const nodes = [...document.querySelectorAll("main .container h2, main .container h3, main .container ul")];
-    const historyIdx = nodes.findIndex((n) => n.tagName === "H2" && n.textContent.includes("Histórico"));
-    const current = historyIdx === -1 ? nodes : nodes.slice(0, historyIdx);
+    // Current values live in their own card; the revision history is a
+    // separate collapsed card and must not leak into this comparison.
+    const scope = document.querySelector("#lab-current-results");
+    const nodes = scope ? [...scope.querySelectorAll("h3, ul")] : [];
     return {
-      headers: current.filter((n) => n.tagName === "H3").map((h) => h.textContent.trim()),
-      items: current.filter((n) => n.tagName === "UL").flatMap((ul) => [...ul.querySelectorAll("li")].map((li) => li.textContent.trim())),
+      headers: nodes.filter((n) => n.tagName === "H3").map((h) => h.textContent.trim()),
+      items: nodes.filter((n) => n.tagName === "UL").flatMap((ul) => [...ul.querySelectorAll("li")].map((li) => li.textContent.trim())),
     };
   });
   const expectedLines = expectedCopy.split("\n").filter((line) => !line.startsWith("Resultados") && !line.startsWith("["));

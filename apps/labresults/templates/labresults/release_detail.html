@@ -1,60 +1,179 @@
 {% extends "base_app.html" %}
-{% block title %}Resultados laboratoriais{% endblock %}
+
+{% block title %}Resultados Laboratoriais - {{ release.patient.name }}{% endblock %}
+
+{% block extra_css %}
+<style>
+  /* Bootstrap toggles aria-expanded on the history control; the chevron follows it. */
+  .lab-history-toggle[aria-expanded="false"] .lab-history-open,
+  .lab-history-toggle[aria-expanded="true"] .lab-history-closed {
+    display: none;
+  }
+</style>
+{% endblock extra_css %}
+
 {% block app_content %}
 <div class="container py-4">
-  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
-    <h1 class="h5 mb-0">Resultados laboratoriais</h1>
-    <button type="button"
-            class="btn btn-outline-secondary btn-sm copy-content-btn"
-            aria-label="Copiar resultados"
-            data-content="{{ copy_text|escape }}"
-            data-bs-toggle="tooltip" data-bs-placement="top" title="Copiar resultados">
-      <i class="bi bi-clipboard me-1" aria-hidden="true"></i>Copiar resultados
-    </button>
-  </div>
-  <p class="text-muted mt-2">
-    <i class="bi bi-clock me-1" aria-hidden="true"></i>
-    {{ release.released_at|date:"d/m/Y H:i" }}
-    · Importado automaticamente pelo sistema
-    · Criado por <span>Sistema — Laboratório</span>
-  </p>
-  {% if release.last_content_update_at %}
-  <p class="mb-2">
-    <span class="badge bg-info text-dark">Atualizado em {{ release.last_content_update_at|date:"d/m/Y H:i" }}</span>
-  </p>
-  {% endif %}
-  <h2 class="h6 mt-4">Resultados atuais</h2>
-  {% for group in groups %}
-    {% if show_group_headers %}
-    <h3 class="h6 text-muted mt-3">{{ group.label }}</h3>
-    {% endif %}
-    <ul>
-      {% for result in group.items %}
-      <li>{{ result.current_name }}: <span style="white-space: pre-wrap;">{{ result.current_value }}</span></li>
-      {% endfor %}
-    </ul>
-  {% endfor %}
-  <h2 class="h6 mt-4">Histórico de revisões observadas</h2>
-  {% for group in groups %}
-    {% if show_group_headers %}
-    <h3 class="h6 text-muted mt-3">{{ group.label }}</h3>
-    {% endif %}
-    {% for result in group.items %}
-    <h4 class="h6">{{ result.current_name }}</h4>
-    <ul>
-      {% for revision in result.revisions.all %}
-      <li>
-        Revisão {{ revision.revision }}
-        {% if forloop.last %}<span class="badge bg-primary-subtle text-primary-emphasis">(atual)</span>{% else %}<span class="badge bg-secondary-subtle text-secondary-emphasis">(anterior)</span>{% endif %}:
-        {{ revision.name }}: <span style="white-space: pre-wrap;">{{ revision.value }}</span>
-        · publicada em {% if revision.published_at %}{{ revision.published_at|date:"d/m/Y H:i" }}{% else %}não informada{% endif %}
-        · importada em {{ revision.imported_at|date:"d/m/Y H:i" }}
-        · por {{ revision.actor.get_full_name }}
-        · liberação {{ release.released_at|date:"d/m/Y H:i" }}
+  <!-- Header with breadcrumb and actions -->
+  <nav aria-label="breadcrumb" class="mb-3">
+    <ol class="breadcrumb">
+      <li class="breadcrumb-item">
+        <a href="{% url 'apps.patients:patient_events_timeline' patient_id=release.patient.id %}">
+          <i class="bi bi-clock-history me-1" aria-hidden="true"></i>
+          Timeline do Paciente
+        </a>
       </li>
+      <li class="breadcrumb-item active" aria-current="page">
+        {{ release.patient.name }} - {{ release.released_at|date:"d/m/Y H:i" }}
+      </li>
+    </ol>
+  </nav>
+
+  <!-- Desktop header with actions -->
+  <div class="d-none d-lg-flex justify-content-between align-items-center pt-3 pb-2 mb-3 border-bottom">
+    <h1 class="h2 mb-0">
+      <i class="bi bi-clipboard2-pulse text-medical-primary me-2" aria-hidden="true"></i>
+      Resultados Laboratoriais
+    </h1>
+    <div class="btn-toolbar mb-2 mb-md-0">
+      <div class="btn-group me-2">
+        <button type="button"
+                class="btn btn-outline-secondary btn-sm copy-content-btn"
+                title="Copiar resultados para área de transferência"
+                data-content="{{ copy_text|escape }}">
+          <i class="bi bi-clipboard me-1" aria-hidden="true"></i>
+          Copiar resultados
+        </button>
+      </div>
+      <a href="{% url 'apps.patients:patient_events_timeline' patient_id=release.patient.id %}"
+         class="btn btn-outline-secondary btn-sm">
+        <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>
+        Voltar
+      </a>
+    </div>
+  </div>
+
+  <!-- Mobile header -->
+  <div class="d-lg-none pt-3 pb-2 mb-3">
+    <h1 class="h3 mb-3">
+      <i class="bi bi-clipboard2-pulse text-medical-primary me-2" aria-hidden="true"></i>
+      Resultados Laboratoriais
+    </h1>
+    <div class="mobile-action-buttons">
+      <div class="btn-group-vertical btn-group-sm d-grid gap-1">
+        <div class="btn-group" role="group">
+          <button type="button"
+                  class="btn btn-outline-secondary copy-content-btn"
+                  title="Copiar resultados"
+                  data-content="{{ copy_text|escape }}">
+            <i class="bi bi-clipboard me-1" aria-hidden="true"></i>
+            Copiar resultados
+          </button>
+          <a href="{% url 'apps.patients:patient_events_timeline' patient_id=release.patient.id %}"
+             class="btn btn-outline-secondary">
+            <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>
+            Voltar
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Patient context (shared partial, one collapse id per breakpoint) -->
+  <div class="d-lg-none mb-3">
+    {% include "components/_patient_context_summary.html" with patient=release.patient show_details=True details_collapse_id="mobile-labrelease-details" %}
+  </div>
+  <div class="d-none d-lg-block mb-3">
+    {% include "components/_patient_context_summary.html" with patient=release.patient show_details=True details_collapse_id="desktop-labrelease-details" %}
+  </div>
+
+  <!-- Release metadata -->
+  <div class="card shadow-sm mb-3">
+    <div class="card-body p-3">
+      <div class="row g-2">
+        <div class="col-auto">
+          <small class="text-muted">Liberação:</small>
+          <span class="fw-medium">{{ release.released_at|date:"d/m/Y H:i" }}</span>
+        </div>
+        <div class="col-auto">
+          <small class="text-muted">Origem:</small>
+          <span class="fw-medium">Importado automaticamente pelo sistema</span>
+        </div>
+        <div class="col-12">
+          <small class="text-muted">Criado por:</small>
+          <span class="fw-medium">Sistema — Laboratório</span>
+        </div>
+        {% if release.last_content_update_at %}
+        <div class="col-auto">
+          <span class="badge bg-info text-dark">Atualizado em {{ release.last_content_update_at|date:"d/m/Y H:i" }}</span>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- Current values -->
+  <div class="card shadow-sm mb-3" id="lab-current-results">
+    <div class="card-header bg-medical-light">
+      <h2 class="h5 card-title mb-0">
+        <i class="bi bi-clipboard2-check me-2" aria-hidden="true"></i>
+        Resultados atuais
+      </h2>
+    </div>
+    <div class="card-body">
+      {% for group in groups %}
+        {% if show_group_headers %}
+        <h3 class="h6 text-muted mt-3">{{ group.label }}</h3>
+        {% endif %}
+        <ul class="mb-2">
+          {% for result in group.items %}
+          <li>{{ result.current_name }}: <span style="white-space: pre-wrap;">{{ result.current_value }}</span></li>
+          {% endfor %}
+        </ul>
       {% endfor %}
-    </ul>
-    {% endfor %}
-  {% endfor %}
+    </div>
+  </div>
+
+  <!-- Observed revision history: collapsed by default, Bootstrap Collapse, no page JavaScript -->
+  <div class="card shadow-sm mb-3">
+    <div class="card-header bg-medical-light">
+      <button type="button"
+              class="btn btn-link text-decoration-none text-body fw-semibold p-0 lab-history-toggle"
+              data-bs-toggle="collapse"
+              data-bs-target="#lab-revision-history"
+              aria-expanded="false"
+              aria-controls="lab-revision-history">
+        <i class="bi bi-clock-history me-2" aria-hidden="true"></i>
+        Histórico de revisões observadas
+        <i class="bi bi-chevron-down lab-history-closed" aria-hidden="true"></i>
+        <i class="bi bi-chevron-up lab-history-open" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div class="collapse" id="lab-revision-history">
+      <div class="card-body">
+        {% for group in groups %}
+          {% if show_group_headers %}
+          <h3 class="h6 text-muted mt-3">{{ group.label }}</h3>
+          {% endif %}
+          {% for result in group.items %}
+          <h4 class="h6 mt-3">{{ result.current_name }}</h4>
+          <ul>
+            {% for revision in result.revisions.all %}
+            <li>
+              Revisão {{ revision.revision }}
+              {% if forloop.last %}<span class="badge bg-primary-subtle text-primary-emphasis">(atual)</span>{% else %}<span class="badge bg-secondary-subtle text-secondary-emphasis">(anterior)</span>{% endif %}:
+              {{ revision.name }}: <span style="white-space: pre-wrap;">{{ revision.value }}</span>
+              · publicada em {% if revision.published_at %}{{ revision.published_at|date:"d/m/Y H:i" }}{% else %}não informada{% endif %}
+              · importada em {{ revision.imported_at|date:"d/m/Y H:i" }}
+              · por {{ revision.actor.get_full_name }}
+              · liberação {{ release.released_at|date:"d/m/Y H:i" }}
+            </li>
+            {% endfor %}
+          </ul>
+          {% endfor %}
+        {% endfor %}
+      </div>
+    </div>
+  </div>
 </div>
 {% endblock app_content %}

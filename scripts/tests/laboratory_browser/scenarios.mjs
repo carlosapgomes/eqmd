@@ -54,6 +54,34 @@ export function buildExpectedCopyText(headerLocal, items) {
   return lines.join("\n");
 }
 
+// The detail keeps the revision history in a Bootstrap Collapse that is
+// closed on load, and body.innerText() ignores display:none content, so every
+// scenario expands it before reading the visible detail text.
+export async function expandDetailHistory(page, check) {
+  const toggle = page.locator('button[data-bs-target="#lab-revision-history"]');
+  const history = page.locator("#lab-revision-history");
+  check("detail history collapsed by default", (await toggle.getAttribute("aria-expanded")) === "false");
+  check("detail history hidden before expansion", (await history.isVisible()) === false);
+  await toggle.click();
+  await page.waitForFunction(
+    () => document.querySelector("#lab-revision-history")?.classList.contains("show") === true,
+    { timeout: 10000 }
+  );
+  check(
+    "detail history expanded on demand",
+    (await toggle.getAttribute("aria-expanded")) === "true" && (await history.isVisible()) === true
+  );
+}
+
+export async function checkDetailNavigation(page, check) {
+  const breadcrumbLink = page.locator('nav[aria-label="breadcrumb"] a[href$="/timeline/"]');
+  check("detail breadcrumb links to patient timeline", (await breadcrumbLink.count()) === 1);
+  // The shared layout renders a desktop and a mobile header; only one is visible.
+  const back = page.locator('main a.btn:has-text("Voltar"):visible');
+  const backHref = (await back.count()) === 1 ? await back.getAttribute("href") : "";
+  check("detail back action targets patient timeline", /\/timeline\/$/.test(backHref ?? ""));
+}
+
 export async function openAuthenticatedTimeline(browser, baseUrl, handshake, password, check) {
   const origin = new URL(baseUrl).origin;
   const context = await browser.newContext({
@@ -166,6 +194,8 @@ export async function runInitialScenario({ baseUrl, handshake, runRoot, password
 
     await page.locator('a[href*="/labresults/release/"]').first().click();
     await page.waitForURL(/\/labresults\/release\//, { timeout: 30000 });
+    await checkDetailNavigation(page, check);
+    await expandDetailHistory(page, check);
     const detailText = await page.locator("body").innerText();
     check("detail shows current results", detailText.includes("Item 1"));
     check("detail shows observed revision", detailText.includes("Revisão 1"));
@@ -243,8 +273,18 @@ export async function runCorrectionScenario({
 
     await updatedCard.locator('a[href*="/labresults/release/"]').first().click();
     await page.waitForURL(/\/labresults\/release\//, { timeout: 30000 });
+    // Read once while the history is still collapsed: current values must be
+    // visible and revision lines must not.
+    const closedText = await page.locator("body").innerText();
+    check("detail shows Atualizado em indicator", closedText.includes("Atualizado em"));
+    check(
+      "detail shows current results with history closed",
+      closedText.includes(correction.new_value) && closedText.includes("Sódio: 141")
+    );
+    check("detail hides revision lines while collapsed", !closedText.includes("Revisão"));
+    await expandDetailHistory(page, check);
     const detailText = await page.locator("body").innerText();
-    check("detail shows Atualizado em indicator", detailText.includes("Atualizado em"));
+    check("detail shows revised value after expanding", detailText.includes(correction.new_value));
     check("detail shows current revised value", detailText.includes(correction.new_value));
     check("detail shows additional item", detailText.includes("Sódio: 141"));
     check("detail preserves prior revision 1 value", detailText.includes("Revisão 1") && detailText.includes(correction.old_value));
@@ -322,6 +362,7 @@ export async function runCommandScenario({
 
     await r1Card.locator('a[href*="/labresults/release/"]').first().click();
     await page.waitForURL(/\/labresults\/release\//, { timeout: 30000 });
+    await expandDetailHistory(page, check);
     const detailText = await page.locator("body").innerText();
     check("command detail shows revision 1 and 2 history", detailText.includes("Revisão 1") && detailText.includes(cmd.old_value) && detailText.includes("Revisão 2") && detailText.includes(cmd.new_value));
     check("command detail shows technical author and no write forms", detailText.includes("Sistema — Laboratório") && (await page.locator(".container form").count()) === 0);

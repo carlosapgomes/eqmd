@@ -15,6 +15,15 @@ Semantic Versioning.
   stack; migrações não aditivas continuam no runbook dedicado. Runbook
   atualizado com a justificativa.
 
+### Fixed
+
+- Detalhe de resultados laboratoriais passa a seguir o layout comum das
+  páginas de detalhe (breadcrumb para a timeline do paciente, "Voltar",
+  contexto do paciente, metadados da liberação) e mantém "Copiar resultados";
+  o histórico de revisões observadas fica em um cartão colapsado, fechado por
+  padrão (`#lab-revision-history`), sem JavaScript novo. Change
+  `lab-release-detail-layout` arquivada e spec canônica sincronizada.
+
 ## [0.15.0] - 2026-12-08
 
 ### Added — agrupamento clínico e card colapsável dos resultados laboratoriais
@@ -855,7 +864,7 @@ flakiness`, ADR-0001): suíte determinística (2.780 testes, 25 skips
 - Número de prontuário inicial exigido na criação (posteriormente
   flexibilizado pelo fluxo temporário).
 
-### Fixed
+### Fixed — detalhe laboratorial
 
 - Preservação de ala/leito na edição de paciente
   (change `fix-patient-update-location-preservation`).

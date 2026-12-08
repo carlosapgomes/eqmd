@@ -49,8 +49,12 @@ operacional.
   - Formato da cópia e detalhe: cabeçalho `Resultados laboratoriais — ...`,
     seções `[Grupo]` na ordem clínica com ausente/`NULL`/whitespace agrupado em
     `"Outros"` (`999`) por último, e cabeçalho de grupo suprimido quando há
-    apenas um grupo; histórico no detalhe segue o grupo/posição atual sem
-    atribuir grupo às revisões individuais.
+    apenas um grupo. O detalhe segue o layout comum das páginas de detalhe
+    (breadcrumb para a timeline, "Voltar", contexto do paciente, metadados da
+    liberação, cartão "Resultados atuais"); o histórico de revisões fica em um
+    cartão Bootstrap Collapse fechado por padrão (`#lab-revision-history`,
+    sem JavaScript), seguindo o grupo/posição atuais sem atribuir grupo às
+    revisões individuais.
   - Card colapsável na timeline: liberações com até `4` itens atuais
     renderizam `event.lab_groups` inline (idêntico ao detalhe); acima de `4`
     itens (`event.lab_collapsed=True`), a lista abre dentro de um Bootstrap
