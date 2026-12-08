@@ -22,6 +22,8 @@ const EXCLUDED = new Set([
   "__pycache__",
   ".mypy_cache",
   ".ruff_cache",
+  "temp",
+  "backups",
 ]);
 
 function isExcludedName(name) {

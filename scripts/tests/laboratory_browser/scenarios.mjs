@@ -8,19 +8,53 @@ function assert(condition, message) {
   if (!condition) throw new Error(`assertion failed: ${message}`);
 }
 
-export function buildExpectedCopyText(headerLocal, items) {
-  const sorted = [...items].sort((a, b) =>
-    a.name === b.name
-      ? String(a.external_result_id).localeCompare(String(b.external_result_id))
-      : a.name.localeCompare(b.name)
-  );
-  return [
-    `Resultados laboratoriais — ${headerLocal}`,
-    ...sorted.map((item) => `${item.name}: ${item.value}`),
-  ].join("\n");
+function compareText(a, b) {
+  return a === b ? 0 : a < b ? -1 : 1;
 }
 
-async function openAuthenticatedTimeline(browser, baseUrl, handshake, password, check) {
+function effectiveGroup(item) {
+  const rawLabel = item.exam_group_label;
+  if (typeof rawLabel !== "string" || !rawLabel.trim()) {
+    return { order: 999, label: "Outros" };
+  }
+  return {
+    order: item.exam_group_order ?? 999,
+    label: rawLabel,
+  };
+}
+
+function sortItemInGroup(a, b) {
+  const ia = a.exam_item_order ?? 999;
+  const ib = b.exam_item_order ?? 999;
+  if (ia !== ib) return ia - ib;
+  const byName = compareText(a.name, b.name);
+  if (byName !== 0) return byName;
+  return compareText(String(a.external_result_id), String(b.external_result_id));
+}
+
+export function buildExpectedCopyText(headerLocal, items) {
+  const buckets = new Map();
+  for (const item of items) {
+    const { order, label } = effectiveGroup(item);
+    const key = `${order}\0${label}`;
+    if (!buckets.has(key)) buckets.set(key, { order, label, items: [] });
+    buckets.get(key).items.push(item);
+  }
+  const groups = [...buckets.values()].sort((a, b) =>
+    a.order !== b.order ? a.order - b.order : compareText(a.label, b.label)
+  );
+  const showHeaders = groups.length > 1;
+  const lines = [`Resultados laboratoriais — ${headerLocal}`];
+  for (const group of groups) {
+    if (showHeaders) lines.push(`[${group.label}]`);
+    for (const item of [...group.items].sort(sortItemInGroup)) {
+      lines.push(`${item.name}: ${item.value}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export async function openAuthenticatedTimeline(browser, baseUrl, handshake, password, check) {
   const origin = new URL(baseUrl).origin;
   const context = await browser.newContext({
     permissions: ["clipboard-read", "clipboard-write"],

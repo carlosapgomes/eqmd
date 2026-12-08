@@ -140,6 +140,10 @@ class RemoteRevisionItem:
     first_observed_at: datetime | None
     observed_at: datetime | None
     published_at: datetime | None
+    exam_group: str | None = field(compare=False, default=None)
+    exam_group_label: str | None = field(compare=False, default=None)
+    exam_group_order: int | None = field(compare=False, default=None)
+    exam_item_order: int | None = field(compare=False, default=None)
 
 
 @dataclass(frozen=True)
@@ -272,6 +276,15 @@ def _req_int(mapping: JsonDict, key: str, *, minimum: int = 0) -> int:
     return val
 
 
+def _opt_int(mapping: JsonDict, key: str, *, minimum: int = 0) -> int | None:
+    val = mapping.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, int) or isinstance(val, bool) or val < minimum:
+        raise LabSchemaError("invalid_schema")
+    return val
+
+
 def _req_uuid(mapping: JsonDict, key: str) -> UUID:
     try:
         return UUID(_req_str(mapping, key))
@@ -334,13 +347,9 @@ def _parse_meta(raw: object, expected_record: str) -> LaboratoryMeta:
     )
 
 
-def _parse_item(raw: object, expected_record: str) -> RemoteRevisionItem:
-    item = _as_dict(raw)
-    record = _req_str(item, "record")
-    if record != expected_record:
-        raise LabSchemaError("record_mismatch")
-    released_at = _parse_dt(item.get("released_at"), required=True)
-    assert released_at is not None
+def _build_remote_item(
+    item: JsonDict, record: str, released_at: datetime
+) -> RemoteRevisionItem:
     return RemoteRevisionItem(
         id=_req_uuid(item, "id"),
         revision=_req_int(item, "revision", minimum=1),
@@ -358,7 +367,21 @@ def _parse_item(raw: object, expected_record: str) -> RemoteRevisionItem:
         first_observed_at=_parse_dt(item.get("first_observed_at"), required=False),
         observed_at=_parse_dt(item.get("observed_at"), required=False),
         published_at=_parse_dt(item.get("published_at"), required=False),
+        exam_group=_opt_str(item, "exam_group"),
+        exam_group_label=_opt_str(item, "exam_group_label"),
+        exam_group_order=_opt_int(item, "exam_group_order", minimum=0),
+        exam_item_order=_opt_int(item, "exam_item_order", minimum=0),
     )
+
+
+def _parse_item(raw: object, expected_record: str) -> RemoteRevisionItem:
+    item = _as_dict(raw)
+    record = _req_str(item, "record")
+    if record != expected_record:
+        raise LabSchemaError("record_mismatch")
+    released_at = _parse_dt(item.get("released_at"), required=True)
+    assert released_at is not None
+    return _build_remote_item(item, record, released_at)
 
 
 def parse_snapshot_page(payload: JsonDict, expected_record: str) -> SnapshotPage:

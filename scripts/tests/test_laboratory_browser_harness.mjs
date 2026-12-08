@@ -141,6 +141,10 @@ test("parseCliArgs accepts initial, correction and command scenarios while deleg
     "--scenario", "command", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
   ]);
   assert.deepEqual(command, { runId: RUN_ID, scenario: "command" });
+  const collapse = parseCliArgs([
+    "--scenario", "collapse", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
+  ]);
+  assert.deepEqual(collapse, { runId: RUN_ID, scenario: "collapse" });
   assert.throws(() =>
     parseCliArgs(["--scenario", "unknown-future", "--run-id", RUN_ID, "--allow-owned-test-db", "1"])
   );
@@ -158,5 +162,82 @@ test("buildExpectedCopyText orders by name then external_result_id", () => {
   assert.equal(
     text,
     "Resultados laboratoriais — 29/11/2026 10:00\nAlfa: 1\nHb: 11\nHb: 12"
+  );
+});
+
+test("buildExpectedCopyText groups by clinical order including 0 and puts Outros last", () => {
+  const text = buildExpectedCopyText("29/11/2026 10:00", [
+    { external_result_id: "4", name: "PCR", value: "3,2" },
+    {
+      external_result_id: "3",
+      name: "Sódio",
+      value: "138",
+      exam_group_label: "Eletrólitos",
+      exam_group_order: 2,
+      exam_item_order: 1,
+    },
+    {
+      external_result_id: "2",
+      name: "Hemoglobina",
+      value: "12,3",
+      exam_group_label: "Hemograma",
+      exam_group_order: 0,
+      exam_item_order: 1,
+    },
+    {
+      external_result_id: "1",
+      name: "Hemácias",
+      value: "4,52",
+      exam_group_label: "Hemograma",
+      exam_group_order: 0,
+      exam_item_order: 0,
+    },
+    {
+      external_result_id: "5",
+      name: "Zinco",
+      value: "90",
+      exam_group_label: "Outros",
+      exam_group_order: 999,
+      exam_item_order: 999,
+    },
+  ]);
+  assert.equal(
+    text,
+    [
+      "Resultados laboratoriais — 29/11/2026 10:00",
+      "[Hemograma]",
+      "Hemácias: 4,52",
+      "Hemoglobina: 12,3",
+      "[Eletrólitos]",
+      "Sódio: 138",
+      "[Outros]",
+      "PCR: 3,2",
+      "Zinco: 90",
+    ].join("\n")
+  );
+});
+
+test("buildExpectedCopyText suppresses header for a single classified group", () => {
+  const text = buildExpectedCopyText("29/11/2026 10:00", [
+    {
+      external_result_id: "2",
+      name: "Hemoglobina",
+      value: "12,3",
+      exam_group_label: "Hemograma",
+      exam_group_order: 1,
+      exam_item_order: 2,
+    },
+    {
+      external_result_id: "1",
+      name: "Hemácias",
+      value: "4,52",
+      exam_group_label: "Hemograma",
+      exam_group_order: 1,
+      exam_item_order: 1,
+    },
+  ]);
+  assert.equal(
+    text,
+    "Resultados laboratoriais — 29/11/2026 10:00\nHemácias: 4,52\nHemoglobina: 12,3"
   );
 });

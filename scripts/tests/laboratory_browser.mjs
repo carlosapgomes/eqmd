@@ -27,8 +27,9 @@ import {
   runCorrectionScenario,
   runInitialScenario,
 } from "./laboratory_browser/scenarios.mjs";
+import { runCollapseScenario } from "./laboratory_browser/scenarios_collapse.mjs";
 
-const SUPPORTED_SCENARIOS = new Set(["initial", "correction", "command"]);
+const SUPPORTED_SCENARIOS = new Set(["initial", "correction", "command", "collapse"]);
 
 export function parseCliArgs(argv) {
   let scenario = "";
@@ -86,6 +87,32 @@ async function triggerStageInContainer(
   throw new Error(`timed out waiting for ${jsonName} in container`);
 }
 
+const SCENARIO_HANDLERS = {
+  initial: (ctx) => runInitialScenario(ctx),
+  correction: (ctx) =>
+    runCorrectionScenario({
+      ...ctx,
+      triggerCorrection: () =>
+        triggerStageInContainer(ctx.containerRoot, "apply-correction", "correction-applied.json"),
+    }),
+  command: (ctx) =>
+    runCommandScenario({
+      ...ctx,
+      triggerCommand: () =>
+        triggerStageInContainer(ctx.containerRoot, "run-command", "command-applied.json"),
+    }),
+  collapse: (ctx) =>
+    runCollapseScenario({
+      ...ctx,
+      triggerLongRelease: () =>
+        triggerStageInContainer(ctx.containerRoot, "materialize-long-release", "long-release.json"),
+    }),
+};
+
+async function runSelectedScenario(scenario, opts) {
+  return SCENARIO_HANDLERS[scenario](opts);
+}
+
 async function main() {
   const { runId, scenario } = parseCliArgs(process.argv.slice(2));
   const runRoot = path.join(RUN_ROOT_BASE, runId);
@@ -132,43 +159,19 @@ async function main() {
     );
     assertExactDatabaseName(handshake.database, runId);
     tunnel = await startTunnel(handshake.port, containerRoot);
-    const scenarioResult =
-      scenario === "correction"
-        ? await runCorrectionScenario({
-            baseUrl: tunnel.url,
-            handshake,
-            runRoot,
-            password: browserPassword,
-            triggerCorrection: () =>
-              triggerStageInContainer(
-                containerRoot,
-                "apply-correction",
-                "correction-applied.json"
-              ),
-          })
-        : scenario === "command"
-          ? await runCommandScenario({
-              baseUrl: tunnel.url,
-              handshake,
-              runRoot,
-              password: browserPassword,
-              triggerCommand: () =>
-                triggerStageInContainer(
-                  containerRoot,
-                  "run-command",
-                  "command-applied.json"
-                ),
-            })
-          : await runInitialScenario({
-              baseUrl: tunnel.url,
-              handshake,
-              runRoot,
-              password: browserPassword,
-            });
+    const scenarioResult = await runSelectedScenario(scenario, {
+      baseUrl: tunnel.url,
+      handshake,
+      runRoot,
+      password: browserPassword,
+      containerRoot,
+    });
     result.assertions = scenarioResult.assertions;
     result.screenshot = scenarioResult.screenshot;
+    if (scenarioResult.screenshots) result.screenshots = scenarioResult.screenshots;
     if (scenarioResult.correction) result.correction = scenarioResult.correction;
     if (scenarioResult.command) result.command = scenarioResult.command;
+    if (scenarioResult.collapse) result.collapse = scenarioResult.collapse;
     scenarioPassed = true;
   } catch (error) {
     result.error = String(error?.message ?? error);

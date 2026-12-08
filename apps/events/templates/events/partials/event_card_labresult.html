@@ -29,11 +29,32 @@ legacy type-4 events without the subclass render escaped, without links.
 {% block event_content %}
 {% if event.is_laboratory_release %}
 <p class="mb-1">Importado automaticamente pelo sistema</p>
-<ul>
-    {% for item in event.lab_items %}
-    <li>{{ item.current_name }}: <span style="white-space: pre-wrap;">{{ item.current_value }}</span></li>
+{% if event.lab_collapsed %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+    <span class="text-muted small">{{ event.lab_summary }}</span>
+    <button type="button"
+            class="btn btn-outline-secondary btn-sm lab-collapse-toggle"
+            data-bs-toggle="collapse"
+            data-bs-target="#lab-items-{{ event.pk }}"
+            aria-expanded="false"
+            aria-controls="lab-items-{{ event.pk }}">
+        <span class="lab-toggle-closed"><i class="bi bi-chevron-down me-1" aria-hidden="true"></i>Ver resultados</span>
+        <span class="lab-toggle-open"><i class="bi bi-chevron-up me-1" aria-hidden="true"></i>Ocultar resultados</span>
+    </button>
+</div>
+{% endif %}
+<div{% if event.lab_collapsed %} class="collapse" id="lab-items-{{ event.pk }}"{% endif %}>
+    {% for group in event.lab_groups %}
+        {% if event.lab_groups|length > 1 %}
+        <h4 class="h6 text-muted mt-2 mb-1">{{ group.label }}</h4>
+        {% endif %}
+        <ul class="mb-2">
+            {% for item in group.items %}
+            <li>{{ item.current_name }}: <span style="white-space: pre-wrap;">{{ item.current_value }}</span></li>
+            {% endfor %}
+        </ul>
     {% endfor %}
-</ul>
+</div>
 {% if event.lab_release.last_content_update_at %}
 <p class="mb-2">
     <span class="badge bg-info text-dark">Atualizado em {{ event.lab_release.last_content_update_at|date:"d/m/Y H:i" }}</span>
@@ -58,3 +79,12 @@ legacy type-4 events without the subclass render escaped, without links.
 </div>
 {% endif %}
 {% endblock event_metadata %}
+
+{% block extra_css %}
+<style>
+.lab-collapse-toggle[aria-expanded="false"] .lab-toggle-open,
+.lab-collapse-toggle[aria-expanded="true"] .lab-toggle-closed {
+    display: none;
+}
+</style>
+{% endblock extra_css %}

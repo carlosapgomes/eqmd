@@ -54,6 +54,7 @@ class CopyTextTests(TestCase):
         self.assertIn("Alfa: a", text)
         self.assertIn("Zeta: z", text)
         self.assertLess(text.index("Alfa:"), text.index("Zeta:"))
+        self.assertNotIn("[Outros]", text)
         self.assertNotIn("revisão", text.lower())
 
     def test_copy_header_preserves_seconds_and_microseconds(self):

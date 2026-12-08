@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import timedelta
 from io import StringIO
 from typing import Any
@@ -27,6 +28,7 @@ from apps.labresults.services.bootstrap import bootstrap_patient_context
 from apps.labresults.services.client import HgproxyLaboratoryClient
 from apps.labresults.services.incremental import sync_patient_context_incremental
 from apps.labresults.services.selection import select_inpatient_contexts
+from apps.labresults.tests.browser_grouping_fixture import materialize_long_release
 from apps.labresults.tests.browser_settings import assert_browser_settings_safe
 from apps.labresults.tests.helpers import (
     RELEASED_AT,
@@ -50,6 +52,7 @@ FAKE_CLIENT_CONFIG = HgproxyClientConfig(
     max_pages_per_patient=20,
 )
 BROWSER_RECORD = "00999"
+BROWSER_TRANSPORT_RECORD = "999"
 
 
 def expected_browser_database_name(run_id: str) -> str:
@@ -67,6 +70,27 @@ def assert_owned_test_database(name: str, run_id: str | None = None) -> None:
             raise AssertionError(
                 f"Database name {name} is not the exact run database {expected}"
             )
+
+
+def _classification_kwargs(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: item.get(key)
+        for key in (
+            "exam_group",
+            "exam_group_label",
+            "exam_group_order",
+            "exam_item_order",
+        )
+    }
+
+
+def _expected_item(item: Mapping[str, Any], value: str | None = None) -> dict[str, Any]:
+    return {
+        "external_result_id": str(item["external_result_id"]),
+        "name": item["name"],
+        "value": item["value"] if value is None else value,
+        **_classification_kwargs(item),
+    }
 
 
 def _expected_header_local() -> str:
@@ -114,23 +138,43 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             admission_datetime=RELEASED_AT - timedelta(days=1),
         )
         items = make_items(3)
-        items[0].update(name='<b>Item</b> & "x"', value="valor <1>")
-        items[1]["value"] = "primeira linha\nsegunda linha"
-        items[2]["value"] = "z" * 4500
+        items[0].update(
+            name='<b>Item</b> & "x"',
+            value="valor <1>",
+            exam_group="hemograma",
+            exam_group_label="Hemograma",
+            exam_group_order=1,
+            exam_item_order=1,
+        )
+        items[1].update(
+            value="primeira linha\nsegunda linha",
+            exam_group="hemograma",
+            exam_group_label="Hemograma",
+            exam_group_order=1,
+            exam_item_order=2,
+        )
+        items[2].update(
+            value="z" * 4500,
+            exam_group="eletrolitos",
+            exam_group_label="Eletrólitos",
+            exam_group_order=2,
+            exam_item_order=1,
+        )
         self._items = items
         self._context = select_inpatient_contexts(patient_id=self.patient.pk).selected[
             0
         ]
         snap = make_snapshot_payload(
-            record=BROWSER_RECORD,
+            record=BROWSER_TRANSPORT_RECORD,
             results=[
                 make_revision_payload(
-                    record=BROWSER_RECORD,
+                    record=BROWSER_TRANSPORT_RECORD,
                     exam_name=item["name"],
                     value_text=item["value"],
                     released_at=RELEASED_AT,
                     revision=1,
                     result_id=item["external_result_id"],
+                    **_classification_kwargs(item),
                 )
                 for item in items
             ],
@@ -155,6 +199,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
         )
         self._correction_applied = False
         self._command_applied = False
+        self._long_applied = False
         handshake = {
             "run_id": run_id,
             "database": connection.settings_dict["NAME"],
@@ -168,14 +213,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             "event_pk": str(self._release_event.pk),
             "legacy_event_pk": str(self.legacy.pk),
             "expected_header_local": _expected_header_local(),
-            "expected_items": [
-                {
-                    "external_result_id": str(item["external_result_id"]),
-                    "name": item["name"],
-                    "value": item["value"],
-                }
-                for item in items
-            ],
+            "expected_items": [_expected_item(item) for item in items],
         }
         sys.stdout.write("LAB_BROWSER_HANDSHAKE " + json.dumps(handshake) + "\n")
         sys.stdout.flush()
@@ -189,11 +227,15 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             "external_result_id": added_id,
             "name": "Sódio",
             "value": "141",
+            "exam_group": "eletrolitos",
+            "exam_group_label": "Eletrólitos",
+            "exam_group_order": 2,
+            "exam_item_order": 2,
         }
         pub_at = RELEASED_AT + timedelta(minutes=30)
         changes = [
             make_feed_change(
-                record=BROWSER_RECORD,
+                record=BROWSER_TRANSPORT_RECORD,
                 sequence=10,
                 change_type="updated",
                 exam_name=str(item0["name"]),
@@ -202,9 +244,10 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
                 revision=2,
                 result_id=item0["external_result_id"],
                 published_at=pub_at,
+                **_classification_kwargs(item0),
             ),
             make_feed_change(
-                record=BROWSER_RECORD,
+                record=BROWSER_TRANSPORT_RECORD,
                 sequence=11,
                 change_type="created",
                 exam_name=added_item["name"],
@@ -213,10 +256,11 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
                 revision=1,
                 result_id=added_id,
                 published_at=pub_at,
+                **_classification_kwargs(added_item),
             ),
         ]
         feed1 = make_feed_payload(
-            record=BROWSER_RECORD,
+            record=BROWSER_TRANSPORT_RECORD,
             changes=changes,
             next_cursor="cur-browser-1",
             has_more=False,
@@ -236,7 +280,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
         ).count()
 
         feed_replay = make_feed_payload(
-            record=BROWSER_RECORD,
+            record=BROWSER_TRANSPORT_RECORD,
             changes=changes,
             next_cursor="cur-browser-2",
             has_more=False,
@@ -250,24 +294,9 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
         self._release_event.refresh_from_db()
         assert self.release.last_content_update_at is not None
         updated_items = [
-            {
-                "external_result_id": str(item0["external_result_id"]),
-                "name": item0["name"],
-                "value": new_value,
-            },
-            *[
-                {
-                    "external_result_id": str(it["external_result_id"]),
-                    "name": it["name"],
-                    "value": it["value"],
-                }
-                for it in self._items[1:]
-            ],
-            {
-                "external_result_id": str(added_id),
-                "name": added_item["name"],
-                "value": added_item["value"],
-            },
+            _expected_item(item0, value=new_value),
+            *[_expected_item(it) for it in self._items[1:]],
+            _expected_item(added_item),
         ]
         payload = {
             "event_pk": str(self._release_event.pk),
@@ -334,7 +363,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
         stage = {"step": "boot"}
         transport = FakeHttpTransport(
             _build_command_browser_responder(
-                "00888", RELEASED_AT, glicose_id, potassio_id, creatinina_id, stage
+                "888", RELEASED_AT, glicose_id, potassio_id, creatinina_id, stage
             )
         )
         outputs = self._run_command_steps(cmd_patient.pk, (stage, transport))
@@ -373,34 +402,30 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             json.dump(payload, fh)
         os.replace(tmp_path, done_json)
 
+    def _poll_stage(self, sentinel_dir: str) -> None:
+        stages = (
+            ("apply-correction", "correction-applied.json", "_correction_applied", self._apply_browser_correction),
+            ("run-command", "command-applied.json", "_command_applied", self._apply_browser_command),
+            (
+                "materialize-long-release",
+                "long-release.json",
+                "_long_applied",
+                lambda out: materialize_long_release(self._context, self.patient, out),
+            ),
+        )
+        for flag_name, json_name, attr, handler in stages:
+            flag_path = os.path.join(sentinel_dir, flag_name)
+            if os.path.exists(flag_path) and not getattr(self, attr):
+                handler(os.path.join(sentinel_dir, json_name))
+                setattr(self, attr, True)
+
     def test_browser_fixture_ready(self):
         """Stay alive until the driver signals scenario completion."""
         sentinel = os.environ.get("LAB_BROWSER_SENTINEL", "")
         sentinel_dir = os.path.dirname(sentinel) if sentinel else ""
-        apply_flag = (
-            os.path.join(sentinel_dir, "apply-correction") if sentinel_dir else ""
-        )
-        done_json = (
-            os.path.join(sentinel_dir, "correction-applied.json")
-            if sentinel_dir
-            else ""
-        )
-        cmd_flag = os.path.join(sentinel_dir, "run-command") if sentinel_dir else ""
-        cmd_json = (
-            os.path.join(sentinel_dir, "command-applied.json") if sentinel_dir else ""
-        )
         deadline = time.time() + 300
         while sentinel and time.time() < deadline:
-            if (
-                apply_flag
-                and os.path.exists(apply_flag)
-                and not self._correction_applied
-            ):
-                self._apply_browser_correction(done_json)
-                self._correction_applied = True
-            if cmd_flag and os.path.exists(cmd_flag) and not self._command_applied:
-                self._apply_browser_command(cmd_json)
-                self._command_applied = True
+            self._poll_stage(sentinel_dir)
             if os.path.exists(sentinel):
                 return
             time.sleep(0.5)

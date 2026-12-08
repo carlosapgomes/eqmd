@@ -45,7 +45,9 @@ def make_patient(user: Any, *, status: int = Patient.Status.INPATIENT) -> Patien
     )
 
 
-def make_items(count: int = 2, prefix: str = "Item") -> list[dict[str, Any]]:
+def make_items(
+    count: int = 2, prefix: str = "Item", **extra: Any
+) -> list[dict[str, Any]]:
     """Build synthetic release item dicts for S1 materialization tests."""
     return [
         {
@@ -53,6 +55,7 @@ def make_items(count: int = 2, prefix: str = "Item") -> list[dict[str, Any]]:
             "name": f"{prefix} {index}",
             "value": f"valor-{index}",
             "revision": 1,
+            **extra,
         }
         for index in range(count)
     ]
@@ -188,6 +191,7 @@ def make_revision_payload(
     result_id: uuid.UUID | None = None,
     admission_id: uuid.UUID | None = None,
     published_at: datetime | None = None,
+    **extra: Any,
 ) -> dict[str, Any]:
     """Build a valid RevisionPayload JSON dict matching hgproxy OpenAPI."""
     obs = released_at.astimezone(UTC).isoformat()
@@ -209,6 +213,7 @@ def make_revision_payload(
         "first_observed_at": obs,
         "observed_at": obs,
         "published_at": pub,
+        **extra,
     }
 
 
@@ -292,6 +297,7 @@ def make_feed_change(
     revision: int = 1,
     result_id: uuid.UUID | None = None,
     published_at: datetime | None = None,
+    **extra: Any,
 ) -> dict[str, Any]:
     """Build a valid ChangeEvent JSON dict matching hgproxy OpenAPI."""
     rid = result_id or uuid.uuid4()
@@ -311,6 +317,7 @@ def make_feed_change(
             revision=revision,
             result_id=rid,
             published_at=pub,
+            **extra,
         ),
     }
 
