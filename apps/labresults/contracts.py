@@ -211,6 +211,10 @@ class BootstrapOutcome:
     release_id: int | None = None
     event_id: UUID | None = None
     imported_items: int = 0
+    created_releases: int = 0
+    updated_releases: int = 0
+    created_items: int = 0
+    updated_items: int = 0
     reason_code: str | None = None
 
 

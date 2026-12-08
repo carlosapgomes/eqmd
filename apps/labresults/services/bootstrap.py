@@ -7,6 +7,7 @@ from apps.labresults.contracts import (
     DEFAULT_SNAPSHOT_PAGE_SIZE,
     BootstrapOutcome,
     LabAuthenticationError,
+    LabConcurrencyError,
     LabConfigurationError,
     LabCursorSigningUnavailableError,
     LabSchemaError,
@@ -141,6 +142,64 @@ def _apply_bootstrap_decision(
     )
 
 
+def _execute_bootstrap(
+    client: HgproxyLaboratoryClient,
+    context: SelectedPatientContext,
+    state_id: int,
+    expected_generation: int,
+    page_size: int,
+) -> BootstrapOutcome:
+    last_page, max_released_at, selected_items = _traverse_snapshot(
+        client, context, page_size
+    )
+    return _apply_bootstrap_decision(
+        context=context,
+        state_id=state_id,
+        expected_generation=expected_generation,
+        last_page=last_page,
+        max_released_at=max_released_at,
+        selected_items=selected_items,
+    )
+
+
+def _fail_bootstrap(
+    state_id: int, expected_generation: int, patient_id: UUID, error_code: str
+) -> BootstrapOutcome:
+    record_bootstrap_failure(
+        state_id=state_id,
+        expected_generation=expected_generation,
+        error_code=error_code,
+    )
+    return BootstrapOutcome(
+        status="failed", patient_id=patient_id, reason_code=error_code
+    )
+
+
+def _run_bootstrap_guarded(
+    client: HgproxyLaboratoryClient,
+    context: SelectedPatientContext,
+    state: LaboratorySyncState,
+    page_size: int,
+) -> BootstrapOutcome:
+    expected_generation = state.generation
+    try:
+        return _execute_bootstrap(
+            client, context, state.pk, expected_generation, page_size
+        )
+    except GLOBAL_ERRORS:
+        raise
+    except LabConcurrencyError as exc:
+        return BootstrapOutcome(
+            status="concurrency_conflict",
+            patient_id=context.patient_id,
+            reason_code=exc.code,
+        )
+    except LabSyncError as exc:
+        return _fail_bootstrap(
+            state.pk, expected_generation, context.patient_id, exc.code
+        )
+
+
 def bootstrap_patient_context(
     client: HgproxyLaboratoryClient,
     context: SelectedPatientContext,
@@ -155,30 +214,7 @@ def bootstrap_patient_context(
             patient_id=context.patient_id,
             reason_code="already_ready",
         )
-    expected_generation = state.generation
-    try:
-        last_page, max_released_at, selected_items = _traverse_snapshot(
-            client, context, page_size
-        )
-    except GLOBAL_ERRORS:
-        raise
-    except LabSyncError as exc:
-        record_bootstrap_failure(
-            state_id=state.pk,
-            expected_generation=expected_generation,
-            error_code=exc.code,
-        )
-        return BootstrapOutcome(
-            status="failed", patient_id=context.patient_id, reason_code=exc.code
-        )
-    return _apply_bootstrap_decision(
-        context=context,
-        state_id=state.pk,
-        expected_generation=expected_generation,
-        last_page=last_page,
-        max_released_at=max_released_at,
-        selected_items=selected_items,
-    )
+    return _run_bootstrap_guarded(client, context, state, page_size)
 
 
 def bootstrap_selected_inpatients(

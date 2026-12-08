@@ -236,3 +236,55 @@ class CommandPrivacyAndBoundsTests(TestCase):
         self.assertFalse(
             get_user_model().objects.filter(username="system-laboratory").exists()
         )
+
+    def test_unexpected_error_logs_exception_type_only_and_stops_batch(self) -> None:
+        make_admitted_patient(
+            self.doctor, record_number="008825", admission_datetime=B0
+        )
+        make_admitted_patient(
+            self.doctor, record_number="008826", admission_datetime=B0
+        )
+        handler = _ListLogHandler()
+        sync_logger = logging.getLogger("apps.labresults")
+        old_level = sync_logger.level
+        sync_logger.setLevel(logging.INFO)
+        sync_logger.addHandler(handler)
+        out = StringIO()
+        err = StringIO()
+        transport = FakeHttpTransport(
+            lambda *_: json_response(
+                make_snapshot_payload(
+                    record="008826", results=[], changes_cursor="c-ok"
+                )
+            )
+        )
+
+        def boom(*_: Any, **__: Any) -> Any:
+            raise ValueError("secret-phi-message")
+
+        try:
+            with (
+                override_settings(**_sync_settings()),
+                patch(
+                    "apps.labresults.services.http_transport.UrllibTransport.get",
+                    side_effect=transport.get,
+                ),
+                patch(
+                    "apps.labresults.services.runner.bootstrap_patient_context",
+                    side_effect=boom,
+                ),
+                self.assertRaises(CommandError),
+            ):
+                call_command("sync_lab_results", stdout=out, stderr=err)
+        finally:
+            sync_logger.removeHandler(handler)
+            sync_logger.setLevel(old_level)
+
+        combined_logs = "\n".join(handler.messages)
+        self.assertIn("status=aborted", out.getvalue())
+        self.assertIn("abort_reason=unexpected_error", out.getvalue())
+        self.assertIn("unexpected_error type=ValueError", combined_logs)
+        self.assertNotIn(
+            "secret-phi-message", combined_logs + out.getvalue() + err.getvalue()
+        )
+        self.assertEqual(len(transport.calls), 0)

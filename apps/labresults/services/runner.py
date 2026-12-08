@@ -34,6 +34,7 @@ from apps.labresults.services.reporting import (
     PatientDiagnostic,
     SyncRunReport,
     log_sync_report,
+    logger,
 )
 from apps.labresults.services.selection import select_inpatient_contexts
 
@@ -61,13 +62,13 @@ def _record_bootstrap_outcome(
     report.queried += 1
     reason = _bootstrap_reason(outcome, context, dry_run=dry_run)
     report.reasons[reason] += 1
-    if outcome.status == "imported":
-        if outcome.imported_items > 0:
-            report.created_releases += 1
-            report.created_items += outcome.imported_items
-    elif outcome.status == "failed":
+    report.created_releases += outcome.created_releases
+    report.updated_releases += outcome.updated_releases
+    report.created_items += outcome.created_items
+    report.updated_items += outcome.updated_items
+    if outcome.status == "failed":
         report.failed += 1
-    else:
+    elif outcome.status not in ("imported", "updated"):
         report.skipped += 1
     report.patient_diagnostics.append(
         PatientDiagnostic(
@@ -181,6 +182,59 @@ def _execute_locked(
     return report
 
 
+def _early_exit_report(status: str, reason: str, *, dry_run: bool) -> SyncRunReport:
+    report = SyncRunReport(status=status, dry_run=dry_run)
+    report.reasons[reason] += 1
+    log_sync_report(report)
+    return report
+
+
+_LOCKED_ABORT_ERRORS = (
+    LabSyncError,
+    LabLockLostError,
+    TechnicalIdentityConflict,
+    DjangoDbError,
+    OSError,
+    ValueError,
+    TypeError,
+)
+
+
+def _handle_locked_exception(report: SyncRunReport, exc: Exception) -> SyncRunReport:
+    if isinstance(exc, (LabAuthenticationError, LabCursorSigningUnavailableError)):
+        report.queried += 1
+        return _abort(report, exc.code)
+    if isinstance(exc, (LabConfigurationError, LabLockLostError, LabSyncError)):
+        return _abort(report, exc.code)
+    if isinstance(exc, TechnicalIdentityConflict):
+        return _abort(report, "technical_identity_conflict")
+    logger.warning(
+        "sync_lab_results aborted: unexpected_error type=%s", type(exc).__name__
+    )
+    return _abort(report, "unexpected_error")
+
+
+def _run_with_lock(
+    lock: IntegrationAdvisoryLock,
+    dry_run: bool,
+    patient_id: UUID | None,
+    client_factory: Callable[[], HgproxyLaboratoryClient] | None,
+) -> SyncRunReport:
+    report = SyncRunReport(status="running", dry_run=dry_run)
+    try:
+        return _execute_locked(
+            lock=lock,
+            dry_run=dry_run,
+            patient_id=patient_id,
+            client_factory=client_factory,
+            report=report,
+        )
+    except _LOCKED_ABORT_ERRORS as exc:
+        return _handle_locked_exception(report, exc)
+    finally:
+        lock.release()
+
+
 def run_laboratory_sync(
     *,
     dry_run: bool = False,
@@ -190,43 +244,10 @@ def run_laboratory_sync(
 ) -> SyncRunReport:
     """Coordinate settings gate, PG advisory lock, selection, sync, and logging."""
     if not bool(getattr(settings, "LAB_RESULTS_SYNC_ENABLED", False)):
-        report = SyncRunReport(status="disabled", dry_run=dry_run)
-        report.reasons["sync_disabled"] += 1
-        log_sync_report(report)
-        return report
-
+        return _early_exit_report("disabled", "sync_disabled", dry_run=dry_run)
     lock = lock_factory() if lock_factory is not None else IntegrationAdvisoryLock()
     if not lock.acquire():
-        report = SyncRunReport(status="already_running", dry_run=dry_run)
-        report.reasons["already_running"] += 1
-        log_sync_report(report)
-        return report
-
-    report = SyncRunReport(status="running", dry_run=dry_run)
-    try:
-        report = _execute_locked(
-            lock=lock,
-            dry_run=dry_run,
-            patient_id=patient_id,
-            client_factory=client_factory,
-            report=report,
-        )
-    except (
-        LabAuthenticationError,
-        LabCursorSigningUnavailableError,
-    ) as exc:
-        report.queried += 1
-        report = _abort(report, exc.code)
-    except (LabConfigurationError, LabLockLostError) as exc:
-        report = _abort(report, exc.code)
-    except TechnicalIdentityConflict:
-        report = _abort(report, "technical_identity_conflict")
-    except LabSyncError as exc:
-        report = _abort(report, exc.code)
-    except (DjangoDbError, OSError, ValueError, TypeError):
-        report = _abort(report, "unexpected_error")
-    finally:
-        lock.release()
-
+        return _early_exit_report("already_running", "already_running", dry_run=dry_run)
+    report = _run_with_lock(lock, dry_run, patient_id, client_factory)
     log_sync_report(report)
     return report

@@ -7,7 +7,9 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
+from apps.accounts.models import EqmdCustomUser
 from apps.events.models import Event
+from apps.labresults.contracts import LabRevisionConflictError
 from apps.labresults.models import (
     LaboratoryIntegration,
     LaboratoryRelease,
@@ -19,18 +21,25 @@ from apps.labresults.services.actors import (
     TechnicalIdentityConflict,
     ensure_laboratory_integration,
 )
-from apps.labresults.services.releases import materialize_release
+from apps.labresults.services.releases import (
+    materialize_release,
+    materialize_release_with_stats,
+)
 from apps.labresults.tests.helpers import (
     RELEASED_AT,
     make_items,
     make_patient,
     make_user,
 )
+from apps.patients.models import Patient
 
 
 class MaterializationTests(TestCase):
+    doctor: EqmdCustomUser
+    patient: Patient
+
     @classmethod
-    def setUpTestData(cls):
+    def setUpTestData(cls) -> None:
         cls.doctor = make_user("lab-doctor")
         cls.patient = make_patient(cls.doctor)
 
@@ -79,10 +88,138 @@ class MaterializationTests(TestCase):
         self.assertEqual(LaboratoryRelease.objects.count(), 2)
         self.assertEqual(LaboratoryReleaseEvent.objects.count(), 2)
 
-    def test_conflicting_payload_rejected_in_s1(self):
-        materialize_release(self.patient, RELEASED_AT, make_items(1, "A"))
-        with self.assertRaises(ValueError):
-            materialize_release(self.patient, RELEASED_AT, make_items(1, "B"))
+    def test_existing_release_reconciles_additional_item(self) -> None:
+        from django.core.cache import cache
+
+        base_items = make_items(1, "A")
+        first, first_stats = materialize_release_with_stats(
+            self.patient, RELEASED_AT, base_items
+        )
+        self.assertEqual(first_stats.created_releases, 1)
+        self.assertIsNone(first.last_content_update_at)
+        keys = self._prime_timeline_caches()
+        extra = make_items(1, "B")
+        with self.captureOnCommitCallbacks(execute=True):
+            second, stats = materialize_release_with_stats(
+                self.patient, RELEASED_AT, base_items + extra
+            )
+        self.assertEqual(second.pk, first.pk)
+        self.assertEqual(LaboratoryRelease.objects.count(), 1)
+        self.assertEqual(LaboratoryReleaseEvent.objects.count(), 1)
+        self.assertEqual(LaboratoryResult.objects.count(), 2)
+        self.assertEqual(
+            (stats.created_releases, stats.updated_releases, stats.created_items),
+            (0, 1, 1),
+        )
+        self.assertEqual((stats.updated_items, stats.unchanged_items), (0, 1))
+        self.assertIsNotNone(second.last_content_update_at)
+        for key in keys:
+            self.assertIsNone(cache.get(key), key)
+
+    def test_existing_release_reconciles_newer_revision(self) -> None:
+        from django.core.cache import cache
+
+        items = make_items(1, "Hb")
+        first = materialize_release(self.patient, RELEASED_AT, items)
+        keys = self._prime_timeline_caches()
+        updated = [{**items[0], "revision": 2, "value": "12.5"}]
+        with self.captureOnCommitCallbacks(execute=True):
+            second, stats = materialize_release_with_stats(
+                self.patient, RELEASED_AT, updated
+            )
+        self.assertEqual(second.pk, first.pk)
+        self.assertEqual(
+            (stats.updated_releases, stats.updated_items, stats.unchanged_items),
+            (1, 1, 0),
+        )
+        self.assertEqual(LaboratoryResult.objects.get().current_value, "12.5")
+        self.assertEqual(LaboratoryResultRevision.objects.count(), 2)
+        self.assertIsNotNone(second.last_content_update_at)
+        for key in keys:
+            self.assertIsNone(cache.get(key), key)
+
+    def test_out_of_order_and_same_value_revisions_do_not_mark_updated(self) -> None:
+        from django.core.cache import cache
+
+        items = [{**make_items(1, "Hb")[0], "revision": 2, "value": "13.0"}]
+        release = materialize_release(self.patient, RELEASED_AT, items)
+        keys = self._prime_timeline_caches()
+        older = [{**items[0], "revision": 1, "value": "11.0"}]
+        same_val = [{**items[0], "revision": 3, "value": "13.0"}]
+        for batch in (older, same_val):
+            with self.captureOnCommitCallbacks(execute=True):
+                release, stats = materialize_release_with_stats(
+                    self.patient, RELEASED_AT, batch
+                )
+            self.assertEqual(
+                (stats.updated_releases, stats.updated_items, stats.unchanged_items),
+                (0, 0, 1),
+            )
+            self.assertIsNone(release.last_content_update_at)
+            for key in keys:
+                self.assertEqual(cache.get(key), "stale", key)
+        self.assertEqual(LaboratoryResult.objects.get().current_value, "13.0")
+        self.assertEqual(LaboratoryResultRevision.objects.count(), 3)
+
+    def test_revision_payload_conflict_rejected_without_partial_write(self) -> None:
+        items = make_items(1, "A")
+        release = materialize_release(self.patient, RELEASED_AT, items)
+        conflict = [{**items[0], "value": "divergente"}] + make_items(1, "Novo")
+        with self.assertRaises(LabRevisionConflictError) as ctx:
+            materialize_release_with_stats(self.patient, RELEASED_AT, conflict)
+        self.assertEqual(ctx.exception.code, "revision_payload_conflict")
+        self.assertEqual(LaboratoryResult.objects.count(), 1)
+        self.assertEqual(LaboratoryResultRevision.objects.count(), 1)
+        release.refresh_from_db()
+        self.assertIsNone(release.last_content_update_at)
+
+    def test_immutable_association_conflict_on_existing_and_new_release(self) -> None:
+        items_a = make_items(1, "A")
+        items_b = make_items(1, "B")
+        materialize_release(self.patient, RELEASED_AT, items_a)
+        r2_at = RELEASED_AT + timedelta(hours=1)
+        materialize_release(self.patient, r2_at, items_b)
+        with self.assertRaises(LabRevisionConflictError) as existing_exc:
+            materialize_release_with_stats(self.patient, r2_at, items_b + items_a)
+        self.assertEqual(existing_exc.exception.code, "immutable_association_conflict")
+        self.assertEqual(
+            LaboratoryResult.objects.filter(release__released_at=r2_at).count(), 1
+        )
+
+        r3_at = RELEASED_AT + timedelta(hours=2)
+        with self.assertRaises(LabRevisionConflictError) as new_exc:
+            materialize_release_with_stats(self.patient, r3_at, items_a)
+        self.assertEqual(new_exc.exception.code, "immutable_association_conflict")
+        self.assertEqual(LaboratoryRelease.objects.count(), 2)
+        self.assertEqual(LaboratoryReleaseEvent.objects.count(), 2)
+
+        other = make_patient(self.doctor)
+        with self.assertRaises(LabRevisionConflictError) as other_exc:
+            materialize_release_with_stats(other, RELEASED_AT, items_a)
+        self.assertEqual(other_exc.exception.code, "immutable_association_conflict")
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=other).count(), 0)
+
+    def test_identical_replay_preserves_existing_update_timestamp(self) -> None:
+        from django.core.cache import cache
+
+        items = make_items(1, "Hb")
+        materialize_release(self.patient, RELEASED_AT, items)
+        updated = [{**items[0], "revision": 2, "value": "12.0"}]
+        release, _ = materialize_release_with_stats(self.patient, RELEASED_AT, updated)
+        first_update_ts = release.last_content_update_at
+        self.assertIsNotNone(first_update_ts)
+        keys = self._prime_timeline_caches()
+        with self.captureOnCommitCallbacks(execute=True):
+            replayed, stats = materialize_release_with_stats(
+                self.patient, RELEASED_AT, updated
+            )
+        self.assertEqual(
+            (stats.created_releases, stats.updated_releases, stats.unchanged_items),
+            (0, 0, 1),
+        )
+        self.assertEqual(replayed.last_content_update_at, first_update_ts)
+        for key in keys:
+            self.assertEqual(cache.get(key), "stale", key)
 
     def test_unique_group_constraint(self):
         materialize_release(self.patient, RELEASED_AT, make_items(1, "A"))

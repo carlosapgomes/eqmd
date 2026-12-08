@@ -444,3 +444,139 @@ class BootstrapContextRevalidationTests(TestCase):
         self.assertEqual(
             LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 3
         )
+
+    def test_new_context_reconciles_existing_release_with_additional_item(
+        self,
+    ) -> None:
+        patient, adm1 = make_admitted_patient(
+            self.doctor, record_number="4003", admission_datetime=B0
+        )
+        r_rel = B0 + timedelta(hours=4)
+        id_hb, id_k = uuid.uuid4(), uuid.uuid4()
+        p1 = _snap(
+            "4003", [_rev("4003", "Hb", "10.5", r_rel, id_hb)], changes_cursor="c-old"
+        )
+        self.assertEqual(_run(p1, _ctx_for(patient)), "imported")
+
+        adm1.admission_datetime = B0 + timedelta(minutes=25)
+        adm1.save(update_fields=["admission_datetime", "updated_at"])
+        p2 = _snap(
+            "4003",
+            [
+                _rev("4003", "Hb", "10.5", r_rel, id_hb),
+                _rev("4003", "Potássio", "4.3", r_rel, id_k),
+            ],
+            changes_cursor="c-new",
+        )
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(p2))
+        )
+        outcome = bootstrap_patient_context(client, _ctx_for(patient))
+        self.assertEqual(outcome.status, "updated")
+        self.assertEqual(
+            (
+                outcome.created_releases,
+                outcome.updated_releases,
+                outcome.created_items,
+                outcome.updated_items,
+                outcome.imported_items,
+            ),
+            (0, 1, 1, 0, 1),
+        )
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 1)
+        self.assertEqual(
+            LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 1
+        )
+        self.assertEqual(
+            LaboratoryResult.objects.filter(release__patient=patient).count(), 2
+        )
+        self.assertIsNotNone(
+            LaboratoryRelease.objects.get(patient=patient).last_content_update_at
+        )
+        self.assertEqual(LaboratorySyncState.objects.filter(patient=patient).count(), 2)
+        new_state = (
+            LaboratorySyncState.objects.filter(patient=patient).order_by("-id").first()
+        )
+        assert new_state is not None
+        self.assertEqual(
+            (new_state.phase, new_state.changes_cursor), ("ready", "c-new")
+        )
+
+    def test_bootstrap_conflicts_fail_patient_and_preserve_checkpoint(self) -> None:
+        patient, adm1 = make_admitted_patient(
+            self.doctor, record_number="4004", admission_datetime=B0
+        )
+        r_rel = B0 + timedelta(hours=4)
+        id_hb = uuid.uuid4()
+        p1 = _snap(
+            "4004", [_rev("4004", "Hb", "10.5", r_rel, id_hb)], changes_cursor="c-old"
+        )
+        self.assertEqual(_run(p1, _ctx_for(patient)), "imported")
+
+        adm1.admission_datetime = B0 + timedelta(minutes=30)
+        adm1.save(update_fields=["admission_datetime", "updated_at"])
+        ctx = _ctx_for(patient)
+
+        conflict_rev = _snap(
+            "4004", [_rev("4004", "Hb", "99.9", r_rel, id_hb)], changes_cursor="c-bad"
+        )
+        client1 = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(conflict_rev))
+        )
+        out1 = bootstrap_patient_context(client1, ctx)
+        self.assertEqual(
+            (out1.status, out1.reason_code), ("failed", "revision_payload_conflict")
+        )
+        new_state = (
+            LaboratorySyncState.objects.filter(patient=patient).order_by("-id").first()
+        )
+        assert new_state is not None
+        self.assertEqual(new_state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertIsNone(new_state.changes_cursor)
+        self.assertEqual(new_state.last_error_code, "revision_payload_conflict")
+        self.assertEqual(
+            LaboratoryResult.objects.get(external_result_id=id_hb).current_value, "10.5"
+        )
+
+        r_other = r_rel + timedelta(hours=2)
+        conflict_assoc = _snap(
+            "4004",
+            [_rev("4004", "Hb", "10.5", r_other, id_hb)],
+            changes_cursor="c-bad2",
+        )
+        client2 = HgproxyLaboratoryClient(
+            CONFIG,
+            transport=FakeHttpTransport(lambda *_: json_response(conflict_assoc)),
+        )
+        out2 = bootstrap_patient_context(client2, ctx)
+        self.assertEqual(
+            (out2.status, out2.reason_code),
+            ("failed", "immutable_association_conflict"),
+        )
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 1)
+        new_state.refresh_from_db()
+        self.assertEqual(new_state.last_error_code, "immutable_association_conflict")
+
+    def test_bootstrap_concurrency_conflict_returns_without_failing_state(self) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="4005", admission_datetime=B0
+        )
+        ctx = _ctx_for(patient)
+
+        def bump_generation(*_: object) -> HttpResponse:
+            LaboratorySyncState.objects.filter(patient=patient).update(generation=99)
+            return json_response(
+                _snap("4005", [_rev("4005", "Hb", "12.0", B0 + timedelta(hours=1))])
+            )
+
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(bump_generation)
+        )
+        outcome = bootstrap_patient_context(client, ctx)
+        self.assertEqual(
+            (outcome.status, outcome.reason_code),
+            ("concurrency_conflict", "state_generation_conflict"),
+        )
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertEqual(state.last_error_code, "")

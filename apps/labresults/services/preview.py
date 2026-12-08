@@ -17,6 +17,7 @@ from apps.labresults.contracts import (
     PageApplyStats,
     RemoteRevisionItem,
     SelectedPatientContext,
+    SnapshotPage,
 )
 from apps.labresults.models import (
     LaboratoryIntegration,
@@ -35,6 +36,7 @@ from apps.labresults.services.client import HgproxyLaboratoryClient
 from apps.labresults.services.enrichment import fetch_release_snapshot
 from apps.labresults.services.incremental import _RunTotals
 from apps.labresults.services.releases import (
+    bootstrap_mutation_status,
     check_immutable_association,
     decide_existing_revision,
 )
@@ -157,42 +159,58 @@ def _context_is_still_valid(context: SelectedPatientContext) -> bool:
     return current == context
 
 
-def _preview_bootstrap(
-    client: HgproxyLaboratoryClient,
-    context: SelectedPatientContext,
-    *,
-    integration: LaboratoryIntegration | None,
-    page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
+def _build_bootstrap_preview_outcome(
+    patient_id: UUID, counts: dict[str, int], *, preexisting: bool
 ) -> BootstrapOutcome:
+    mutated = (counts["created"] + counts["updated"]) > 0
+    stats = PageApplyStats(
+        created_items=counts["created"],
+        updated_items=counts["updated"],
+        unchanged_items=counts["unchanged"],
+        created_releases=0 if preexisting else 1,
+        updated_releases=1 if (preexisting and mutated) else 0,
+    )
+    return BootstrapOutcome(
+        status=bootstrap_mutation_status(stats),
+        patient_id=patient_id,
+        imported_items=stats.created_items,
+        created_releases=stats.created_releases,
+        updated_releases=stats.updated_releases,
+        created_items=stats.created_items,
+        updated_items=stats.updated_items,
+    )
+
+
+def _preview_bootstrap_release(
+    context: SelectedPatientContext,
+    integration: LaboratoryIntegration | None,
+    max_released_at: datetime,
+    selected_items: Sequence[RemoteRevisionItem],
+) -> BootstrapOutcome:
+    store = _EphemeralPatientStore(
+        integration=integration, patient_id=context.patient_id
+    )
+    preexisting = store.has_release(max_released_at)
+    if not preexisting:
+        store.add_ephemeral_release(max_released_at)
+    counts = {"created": 0, "updated": 0, "unchanged": 0}
     try:
-        last_page, max_released_at, selected_items = traverse_bootstrap_snapshot(
-            client, context, page_size=page_size
-        )
+        for item in selected_items:
+            counts[store.apply_item(item)] += 1
     except GLOBAL_ERRORS:
         raise
     except LabSyncError as exc:
         return BootstrapOutcome(
             status="failed", patient_id=context.patient_id, reason_code=exc.code
         )
-    if not _context_is_still_valid(context):
-        return BootstrapOutcome(
-            status="context_changed",
-            patient_id=context.patient_id,
-            reason_code="context_changed",
-        )
-    if max_released_at is not None:
-        store = _EphemeralPatientStore(
-            integration=integration, patient_id=context.patient_id
-        )
-        if store.has_release(max_released_at):
-            return BootstrapOutcome(
-                status="imported", patient_id=context.patient_id, imported_items=0
-            )
-        return BootstrapOutcome(
-            status="imported",
-            patient_id=context.patient_id,
-            imported_items=len(selected_items),
-        )
+    return _build_bootstrap_preview_outcome(
+        context.patient_id, counts, preexisting=preexisting
+    )
+
+
+def _preview_empty_bootstrap(
+    last_page: SnapshotPage, context: SelectedPatientContext
+) -> BootstrapOutcome:
     if coverage_allows_empty_baseline(last_page, context.admission_started_at):
         return BootstrapOutcome(status="empty_ready", patient_id=context.patient_id)
     reason = (
@@ -201,10 +219,36 @@ def _preview_bootstrap(
         else "pending_coverage"
     )
     return BootstrapOutcome(
-        status="pending_coverage",
-        patient_id=context.patient_id,
-        reason_code=reason,
+        status="pending_coverage", patient_id=context.patient_id, reason_code=reason
     )
+
+
+def _bootstrap_status(status: str, patient_id: UUID, reason: str) -> BootstrapOutcome:
+    return BootstrapOutcome(status=status, patient_id=patient_id, reason_code=reason)
+
+
+def _preview_bootstrap(
+    client: HgproxyLaboratoryClient,
+    context: SelectedPatientContext,
+    *,
+    integration: LaboratoryIntegration | None,
+    page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
+) -> BootstrapOutcome:
+    try:
+        last_page, max_released_at, items = traverse_bootstrap_snapshot(
+            client, context, page_size=page_size
+        )
+    except GLOBAL_ERRORS:
+        raise
+    except LabSyncError as exc:
+        return _bootstrap_status("failed", context.patient_id, exc.code)
+    if not _context_is_still_valid(context):
+        return _bootstrap_status(
+            "context_changed", context.patient_id, "context_changed"
+        )
+    if max_released_at is not None:
+        return _preview_bootstrap_release(context, integration, max_released_at, items)
+    return _preview_empty_bootstrap(last_page, context)
 
 
 def _apply_preview_change(

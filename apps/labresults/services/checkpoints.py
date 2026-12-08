@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from operator import attrgetter
+from uuid import UUID
 
 from django.db import transaction
 from django.utils import timezone
@@ -19,7 +20,6 @@ from apps.labresults.contracts import (
 )
 from apps.labresults.models import (
     LaboratoryIntegration,
-    LaboratoryRelease,
     LaboratoryReleaseEvent,
     LaboratorySyncState,
 )
@@ -29,7 +29,8 @@ from apps.labresults.services.actors import (
 )
 from apps.labresults.services.releases import (
     apply_incremental_page_changes,
-    materialize_release,
+    bootstrap_mutation_status,
+    materialize_release_with_stats,
 )
 from apps.labresults.services.selection import validate_patient_context
 from apps.patients.models import Patient, PatientAdmission
@@ -166,6 +167,22 @@ def _finalize_ready_state(
     state.save()
 
 
+def _persist_release_group(
+    patient: Patient,
+    selected_released_at: datetime | None,
+    selected_items: Sequence[RemoteRevisionItem],
+) -> tuple[int | None, UUID | None, PageApplyStats, str]:
+    if selected_released_at is None:
+        return None, None, PageApplyStats(), "empty_ready"
+    release, stats = materialize_release_with_stats(
+        patient, selected_released_at, _to_release_items(selected_items)
+    )
+    event_id = LaboratoryReleaseEvent.objects.values_list("pk", flat=True).get(
+        release=release
+    )
+    return release.pk, event_id, stats, bootstrap_mutation_status(stats)
+
+
 def _persist_commit(
     patient: Patient,
     state: LaboratorySyncState,
@@ -175,27 +192,34 @@ def _persist_commit(
     selected_released_at: datetime | None,
     selected_items: Sequence[RemoteRevisionItem],
 ) -> BootstrapOutcome:
-    release: LaboratoryRelease | None = None
-    event_id = None
-    if selected_released_at is not None:
-        release = materialize_release(
-            patient, selected_released_at, _to_release_items(selected_items)
-        )
-        event_id = LaboratoryReleaseEvent.objects.values_list("pk", flat=True).get(
-            release=release
-        )
-        outcome_status = "imported"
-    else:
-        outcome_status = "empty_ready"
+    release_id, event_id, stats, outcome_status = _persist_release_group(
+        patient, selected_released_at, selected_items
+    )
     _finalize_ready_state(
         state, changes_cursor=changes_cursor, status=outcome_status, meta=meta
     )
+    return _bootstrap_commit_outcome(
+        outcome_status, patient.pk, release_id, event_id, stats
+    )
+
+
+def _bootstrap_commit_outcome(
+    status: str,
+    patient_id: UUID,
+    release_id: int | None,
+    event_id: UUID | None,
+    stats: PageApplyStats,
+) -> BootstrapOutcome:
     return BootstrapOutcome(
-        status=outcome_status,
-        patient_id=patient.pk,
-        release_id=release.pk if release is not None else None,
+        status=status,
+        patient_id=patient_id,
+        release_id=release_id,
         event_id=event_id,
-        imported_items=len(selected_items),
+        imported_items=stats.created_items,
+        created_releases=stats.created_releases,
+        updated_releases=stats.updated_releases,
+        created_items=stats.created_items,
+        updated_items=stats.updated_items,
     )
 
 

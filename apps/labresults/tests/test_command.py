@@ -421,3 +421,168 @@ class SyncLabResultsCommandTests(TestCase):
             LaboratorySyncState.objects.get(patient=patient).last_error_code,
             "invalid_parameter",
         )
+
+    def _assert_dry_run_matches_real(
+        self,
+        patient_pk: uuid.UUID,
+        snap: dict[str, Any],
+        expected_tokens: tuple[str, ...],
+    ) -> None:
+        before = _db_snapshot()
+        dry_out = _run_cmd(
+            lambda *_, **__: json_response(snap),
+            "--dry-run",
+            "--patient",
+            str(patient_pk),
+        ).getvalue()
+        self.assertEqual(_db_snapshot(), before)
+        real_out = _run_cmd(
+            lambda *_, **__: json_response(snap), "--patient", str(patient_pk)
+        ).getvalue()
+        for token in expected_tokens:
+            self.assertIn(token, dry_out)
+            self.assertIn(token, real_out)
+
+    def test_bootstrap_reconciliation_counts_and_dry_run_parity(self) -> None:
+        patient, adm = make_admitted_patient(
+            self.doctor, record_number="00413", admission_datetime=B0
+        )
+        r_rel = B0 + timedelta(hours=3)
+        id1, id2 = uuid.uuid4(), uuid.uuid4()
+        snap_new = _snap(
+            "00413", [_rev("00413", "Hb", "11.0", r_rel, id1)], changes_cursor="c1"
+        )
+        self._assert_dry_run_matches_real(
+            patient.pk,
+            snap_new,
+            (
+                "created_releases=1",
+                "updated_releases=0",
+                "created_items=1",
+                "updated_items=0",
+                "reasons=imported:1",
+            ),
+        )
+
+        adm.admission_datetime = B0 + timedelta(minutes=15)
+        adm.save(update_fields=["admission_datetime", "updated_at"])
+        snap_upd = _snap(
+            "00413",
+            [
+                _rev("00413", "Hb", "11.0", r_rel, id1),
+                _rev("00413", "Na", "140", r_rel, id2),
+            ],
+            changes_cursor="c2",
+        )
+        self._assert_dry_run_matches_real(
+            patient.pk,
+            snap_upd,
+            (
+                "created_releases=0",
+                "updated_releases=1",
+                "created_items=1",
+                "updated_items=0",
+                "reasons=updated:1",
+            ),
+        )
+
+        adm.admission_datetime = B0 + timedelta(minutes=30)
+        adm.save(update_fields=["admission_datetime", "updated_at"])
+        self._assert_dry_run_matches_real(
+            patient.pk,
+            snap_upd,
+            (
+                "created_releases=0",
+                "updated_releases=0",
+                "created_items=0",
+                "updated_items=0",
+                "skipped=1",
+                "reasons=noop:1",
+            ),
+        )
+
+        adm.admission_datetime = B0 + timedelta(minutes=45)
+        adm.save(update_fields=["admission_datetime", "updated_at"])
+        snap_conflict = _snap(
+            "00413", [_rev("00413", "Hb", "99.0", r_rel, id1)], changes_cursor="c3"
+        )
+        before_conflict = _db_snapshot()
+        dry_err_out = StringIO()
+        with (
+            override_settings(**_sync_settings()),
+            patch(
+                "apps.labresults.services.http_transport.UrllibTransport.get",
+                return_value=json_response(snap_conflict),
+            ),
+            self.assertRaises(CommandError),
+        ):
+            call_command(
+                "sync_lab_results",
+                "--dry-run",
+                "--patient",
+                str(patient.pk),
+                stdout=dry_err_out,
+            )
+        self.assertEqual(_db_snapshot(), before_conflict)
+        self.assertIn("failed=1", dry_err_out.getvalue())
+        self.assertIn("reasons=revision_payload_conflict:1", dry_err_out.getvalue())
+
+    def test_bootstrap_revision_conflict_fails_patient_and_allows_others(self) -> None:
+        p1, adm1 = make_admitted_patient(
+            self.doctor, record_number="00414", admission_datetime=B0
+        )
+        p2, _ = make_admitted_patient(
+            self.doctor, record_number="00415", admission_datetime=B0
+        )
+        r_rel = B0 + timedelta(hours=3)
+        id_hb = uuid.uuid4()
+        _run_cmd(
+            lambda *_, **__: json_response(
+                _snap(
+                    "00414",
+                    [_rev("00414", "Hb", "11.0", r_rel, id_hb)],
+                    changes_cursor="c1",
+                )
+            ),
+            "--patient",
+            str(p1.pk),
+        )
+        adm1.admission_datetime = B0 + timedelta(minutes=20)
+        adm1.save(update_fields=["admission_datetime", "updated_at"])
+
+        def responder(url: str, *_: Any, **__: Any) -> HttpResponse:
+            if "/patients/00414/" in url:
+                return json_response(
+                    _snap(
+                        "00414",
+                        [_rev("00414", "Hb", "99.9", r_rel, id_hb)],
+                        changes_cursor="c2",
+                    )
+                )
+            return json_response(
+                _snap("00415", [_rev("00415", "K", "4.2", r_rel)], changes_cursor="c3")
+            )
+
+        out = StringIO()
+        with (
+            override_settings(**_sync_settings()),
+            patch(
+                "apps.labresults.services.http_transport.UrllibTransport.get",
+                side_effect=responder,
+            ),
+            self.assertRaises(CommandError),
+        ):
+            call_command("sync_lab_results", stdout=out)
+
+        summary = out.getvalue()
+        self.assertIn("status=completed_with_errors", summary)
+        self.assertIn("created_releases=1", summary)
+        self.assertIn("failed=1", summary)
+        self.assertIn("revision_payload_conflict:1", summary)
+        p1_new_state = (
+            LaboratorySyncState.objects.filter(patient=p1).order_by("-id").first()
+        )
+        assert p1_new_state is not None
+        self.assertEqual(p1_new_state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertEqual(p1_new_state.last_error_code, "revision_payload_conflict")
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=p2).count(), 1)

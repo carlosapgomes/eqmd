@@ -93,9 +93,10 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
     ou `--dry-run` sem erros.
   - Diferente de `0`: falhas de seleção/cadastro (`missing_admission`,
     `temporary_record`, `record_collision`), erros por paciente
-    (`cursor_invalid`, falhas transitórias esgotadas, conflitos) ou aborto
+    (`cursor_invalid`, falhas transitórias esgotadas, conflitos de revisão
+    `revision_payload_conflict` e `immutable_association_conflict`) ou aborto
     global (`unauthorized`, `cursor_signing_unavailable`, configuração
-    inválida, perda de lock).
+    inválida, perda de lock, `unexpected_error`).
 - **Logs sanitizados:** registram somente contagens agregadas e códigos de
   motivo estruturados (`never_collected`, `pending_coverage`, `empty_ready`,
   `noop`, `cursor_invalid`, etc.). Nomes, prontuários, valores de exames, URLs
@@ -113,6 +114,28 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
   configuração de assinatura no hgproxy. O comando aborta globalmente sem
   retentativa nem multiplicação de chamadas aos demais pacientes, preservando
   páginas já confirmadas; reexecutar após correção no hgproxy.
+- **Conflitos por paciente (`revision_payload_conflict`,
+  `immutable_association_conflict`):** falham apenas o paciente afetado
+  (código de saída diferente de `0`, sem aborto global), preservando dados
+  locais e checkpoint enquanto os demais pacientes prosseguem. Ocorrem quando
+  o hgproxy reentrega a mesma revisão com conteúdo divergente ou tenta
+  associar um identificador externo existente a outra liberação ou paciente;
+  exigem análise da divergência na origem ou diagnóstico restrito com
+  `--patient <UUID>`.
+- **`status=aborted` com `abort_reason=unexpected_error`:** indica exceção
+  local inesperada durante o processamento; o comando interrompe o lote em modo
+  _fail-closed_ com saída diferente de `0`. Localizar a linha
+  `unexpected_error type=` no log do serviço para identificar a classe da
+  exceção (sem dados clínicos). Os pacientes após a posição interrompida não
+  foram consultados naquela execução e serão cobertos na execução seguinte se a
+  causa tiver sido transitória; se o aborto persistir entre execuções, abrir
+  defeito com o resumo sanitizado e o tipo registrado no log.
+- **Edição de data de admissão ou correção de prontuário em paciente
+  internado:** cria um novo contexto de sincronização (`LaboratorySyncState`)
+  e reexecuta a importação inicial a partir da nova fronteira. Quando a
+  liberação mais recente já existe localmente, o sistema a reconcilia item a
+  item com segurança (aplicando novos itens ou revisões sem duplicar cards nem
+  abortar o lote).
 
 ## Rollback seguro (sem exclusão de dados)
 
