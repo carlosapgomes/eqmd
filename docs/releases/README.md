@@ -4,7 +4,9 @@ Armazene evidências de release em `YYYY-MM-DD_vX.Y.Z.md`.
 
 ## Preparação atual
 
-- Nenhuma.
+- [v0.15.1 — detalhe laboratorial no layout comum, histórico colapsado e
+  ordem nova do `upgrade.sh`](2026-12-08_v0.15.1.md): candidata; tag, imagem
+  e rollout ainda não executados.
 
 ## Histórico
 

@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-08
+
 ### Changed — deploy
 
 - `deploy/eon/upgrade.sh` aplica a migration gated **antes** do `up -d`
