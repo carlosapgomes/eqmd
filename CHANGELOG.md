@@ -6,6 +6,62 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-08
+
+### Added — agrupamento clínico e card colapsável dos resultados laboratoriais
+
+- Cliente hgproxy aceita como opcionais `exam_group`, `exam_group_label`,
+  `exam_group_order` e `exam_item_order` em cada resultado
+  (`RemoteRevisionItem`), fora da igualdade do dataclass; payload antigo
+  continua válido e não há dependência de ordem de deploy em relação ao
+  hgproxy.
+- Migration `labresults.0003`: quatro colunas nullable em `LaboratoryResult`
+  (`exam_group`, `exam_group_label`, `exam_group_order`,
+  `exam_item_order`); a classificação vive só na projeção atual, nunca em
+  revisões nem na detecção de conflito (`decide_existing_revision`);
+  reentrega reclassificada é `unchanged`, sem "Atualizado em…".
+- Apresentação unificada em `services/presentation.py`: uma chave de
+  ordenação `(exam_group_order, exam_item_order, current_name,
+external_result_id)` e um renderizador para card, cópia e detalhe; item sem
+  classificação vira "Outros" por último; nenhum catálogo local.
+- Texto de "Copiar resultados" agrupado com cabeçalhos `[Grupo]` (suprimidos
+  quando há um só grupo); tela de detalhe agrupada nas mesmas seções para
+  valores atuais e histórico, com botão de copiar idêntico ao do card.
+- Card da timeline colapsado por padrão acima de quatro itens, com resumo
+  (`N resultados · grupos`), Bootstrap Collapse e `aria-expanded`; ações e
+  badge permanecem fora do collapse; sem JavaScript novo.
+- Materialização inicial extraída de `services/releases.py` para
+  `services/materialization.py`; harness de browser ganha o cenário
+  `collapse`.
+- Change `add-lab-clinical-grouping-and-card-collapse` arquivada; spec
+  `laboratory-results` com dois requisitos adicionados e dois modificados.
+
+### Fixed — transporte do número hospitalar sem zeros à esquerda
+
+- `ParsedRecordNumber.transport_record`: dígitos hospitalares sem zeros à
+  esquerda (`None` para só-zeros e identificadores internos);
+  `remote_record` e `identity_key` preservados.
+- `HgproxyLaboratoryClient` usa a forma de transporte na URL e na validação
+  dos dois endpoints: paciente com registro `00…` deixa de falhar com
+  `patient_not_found`; prontuário só de zeros ou não hospitalar falha por
+  paciente com `invalid_record`, sem chamada HTTP; resposta ecoando zeros
+  vira `record_mismatch`; sem retry por alias.
+- Chave de contexto (`normalized_record`) e `LaboratorySyncState` seguem
+  com os zeros: sem reset de contexto, novo bootstrap ou migration. Decisão
+  registrada na ADR-0008; runbook atualizado com as falhas por paciente.
+- `apps/labresults/tests/test_client.py` importa `urllib.request`
+  explicitamente (dois erros pré-existentes de mypy removidos).
+- Change `strip-leading-zeros-in-lab-transport` arquivada com `review.md`;
+  spec `laboratory-synchronization` sincronizada (um requisito modificado).
+
+### Changed — documentação e compatibilidade com o hgproxy
+
+- [Release Evidence Pack da v0.15.0](docs/releases/2026-12-08_v0.15.0.md).
+  Uma migration aditiva (`labresults.0003`); rollback é o redeploy do digest
+  anterior, sem reverter schema. O agrupamento só passa a exibir cabeçalhos
+  quando o hgproxy entregar a classificação clínica; até lá os itens aparecem
+  sem grupo, ordenados por nome como antes, e o collapse do card já vale.
+
 ## [0.14.1] - 2026-12-07
 
 ### Fixed — importação inicial sobre release já existente
