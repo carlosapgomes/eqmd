@@ -66,10 +66,10 @@ class CommandPrivacyAndBoundsTests(TestCase):
         )
         r_at = B0 + timedelta(hours=2)
         snap = make_snapshot_payload(
-            record="00987654",
+            record="987654",
             results=[
                 make_revision_payload(
-                    record="00987654",
+                    record="987654",
                     exam_name="ExameConfidencialXYZ",
                     value_text="Reagente 99.9",
                     released_at=r_at,
@@ -102,6 +102,7 @@ class CommandPrivacyAndBoundsTests(TestCase):
         for forbidden in (
             "Maria Sigilosa",
             "00987654",
+            "987654",
             "ExameConfidencialXYZ",
             "Reagente 99.9",
             "super-secret-api-key-999",
@@ -196,7 +197,7 @@ class CommandPrivacyAndBoundsTests(TestCase):
         page_transport = FakeHttpTransport(
             lambda *_: json_response(
                 make_snapshot_payload(
-                    record="008823",
+                    record="8823",
                     results=[],
                     next_cursor=f"next-{uuid.uuid4()}",
                     changes_cursor=None,
@@ -254,7 +255,7 @@ class CommandPrivacyAndBoundsTests(TestCase):
         transport = FakeHttpTransport(
             lambda *_: json_response(
                 make_snapshot_payload(
-                    record="008826", results=[], changes_cursor="c-ok"
+                    record="8826", results=[], changes_cursor="c-ok"
                 )
             )
         )

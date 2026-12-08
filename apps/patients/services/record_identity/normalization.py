@@ -34,6 +34,7 @@ class ParsedRecordNumber:
     trimmed: str
     is_all_zero: bool = False
     has_separator: bool = False
+    transport_record: str | None = None
 
     @property
     def has_slash(self) -> bool:
@@ -84,6 +85,7 @@ def parse_record_number(raw: str) -> ParsedRecordNumber:
             trimmed=trimmed,
             is_all_zero=not stripped,
             has_separator=any(char in raw for char in HOSPITAL_SEPARATORS),
+            transport_record=stripped or None,
         )
     return ParsedRecordNumber(KIND_LEGACY, f"legacy:{lowered}", None, trimmed)
 

@@ -145,7 +145,7 @@ class AdvisoryLockTests(TransactionTestCase):
             from apps.labresults.tests.helpers import json_response, snap_page
 
             call_count["n"] += 1
-            return json_response(snap_page("00502", [], changes_cursor="c-lock"))
+            return json_response(snap_page("502", [], changes_cursor="c-lock"))
 
         with (
             override_settings(**_sync_settings()),

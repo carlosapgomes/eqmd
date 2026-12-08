@@ -66,12 +66,12 @@ class ClientConfigTests(SimpleTestCase):
             cfg,
             transport=FakeHttpTransport(
                 lambda *_: json_response(
-                    make_snapshot_payload(record="00123", results=[])
+                    make_snapshot_payload(record="123", results=[])
                 )
             ),
         )
         page = client.fetch_laboratory_snapshot_page(record="00123", released_from=NOW)
-        self.assertEqual(page.meta.record, "00123")
+        self.assertEqual(page.meta.record, "123")
 
     @override_settings(
         HGPROXY_BASE_URL="https://hgproxy.internal",
@@ -93,7 +93,7 @@ class ClientConfigTests(SimpleTestCase):
 class ClientRequestAndErrorTests(SimpleTestCase):
     def test_sends_api_key_in_header_and_no_admission_id(self) -> None:
         transport = FakeHttpTransport(
-            lambda *_: json_response(make_snapshot_payload(record="00123", results=[]))
+            lambda *_: json_response(make_snapshot_payload(record="123", results=[]))
         )
         client = HgproxyLaboratoryClient(BASE_CONFIG, transport=transport)
         client.fetch_laboratory_snapshot_page(
@@ -104,12 +104,46 @@ class ClientRequestAndErrorTests(SimpleTestCase):
         self.assertEqual(call["headers"]["X-API-Key"], "test-secret-key")
         self.assertEqual(call["timeout_seconds"], 5.0)
         parsed = urlparse(call["url"])
-        self.assertEqual(parsed.path, "/api/v1/patients/00123/laboratory-results")
+        self.assertEqual(parsed.path, "/api/v1/patients/123/laboratory-results")
         params = parse_qs(parsed.query)
         self.assertNotIn("admission_id", params)
         self.assertNotIn("api_key", params)
         self.assertEqual(params["page_size"], ["25"])
         self.assertEqual(params["released_from"], [NOW.isoformat()])
+
+    def test_changes_feed_strips_leading_zeros_in_path_and_validation(self) -> None:
+        transport = FakeHttpTransport(
+            lambda *_: json_response(
+                make_feed_payload(
+                    record="123", changes=[], next_cursor="c-1", has_more=False
+                )
+            )
+        )
+        client = HgproxyLaboratoryClient(BASE_CONFIG, transport=transport)
+        page = client.fetch_laboratory_changes_page(record="00123", cursor="c-0")
+        self.assertEqual(page.meta.record, "123")
+        self.assertEqual(
+            urlparse(transport.calls[0]["url"]).path,
+            "/api/v1/patients/123/laboratory-changes",
+        )
+
+    def test_all_zero_and_non_hospital_records_fail_without_http_call(self) -> None:
+        for bad_record in ("000", "0000", "TMP-1"):
+            transport = FakeHttpTransport(
+                lambda *_: json_response(make_snapshot_payload(record="123", results=[]))
+            )
+            client = HgproxyLaboratoryClient(BASE_CONFIG, transport=transport)
+            with self.subTest(bad_record=bad_record, endpoint="snapshot"):
+                with self.assertRaises(LabRequestContractError) as ctx:
+                    client.fetch_laboratory_snapshot_page(
+                        record=bad_record, released_from=NOW
+                    )
+                self.assertEqual(ctx.exception.code, "invalid_record")
+            with self.subTest(bad_record=bad_record, endpoint="changes"):
+                with self.assertRaises(LabRequestContractError) as ctx:
+                    client.fetch_laboratory_changes_page(record=bad_record)
+                self.assertEqual(ctx.exception.code, "invalid_record")
+            self.assertEqual(len(transport.calls), 0)
 
     def test_400_invalid_cursor_maps_to_cursor_invalid_without_retry(self) -> None:
         transport = FakeHttpTransport(
@@ -172,7 +206,7 @@ class ClientRequestAndErrorTests(SimpleTestCase):
             attempts_seen += 1
             if attempts_seen < 3:
                 return err_response("local_dependency_unavailable", status_code=503)
-            return json_response(make_snapshot_payload(record="00123", results=[]))
+            return json_response(make_snapshot_payload(record="123", results=[]))
 
         client = HgproxyLaboratoryClient(
             BASE_CONFIG,
@@ -180,7 +214,7 @@ class ClientRequestAndErrorTests(SimpleTestCase):
             sleep_fn=sleeps.append,
         )
         page = client.fetch_laboratory_snapshot_page(record="00123", released_from=NOW)
-        self.assertEqual(page.meta.record, "00123")
+        self.assertEqual(page.meta.record, "123")
         self.assertEqual(attempts_seen, 3)
         self.assertEqual(len(sleeps), 2)
 
@@ -211,24 +245,48 @@ class ClientRequestAndErrorTests(SimpleTestCase):
 class ClientSchemaAndPaginationTests(SimpleTestCase):
     def test_rejects_mismatched_record_in_meta_or_item(self) -> None:
         item = make_revision_payload(
-            record="00999",
+            record="999",
             exam_name="Hb",
             value_text="12",
             released_at=NOW + timedelta(minutes=5),
         )
-        payload = make_snapshot_payload(record="00999", results=[item])
+        payload = make_snapshot_payload(record="999", results=[item])
         client = HgproxyLaboratoryClient(
             BASE_CONFIG, transport=FakeHttpTransport(lambda *_: json_response(payload))
         )
-        with self.assertRaises(LabSchemaError):
+        with self.assertRaises(LabSchemaError) as ctx:
             client.fetch_laboratory_snapshot_page(record="00123", released_from=NOW)
+        self.assertEqual(ctx.exception.code, "record_mismatch")
+
+    def test_rejects_echoed_leading_zeros_as_record_mismatch(self) -> None:
+        snap_payload = make_snapshot_payload(record="00123", results=[])
+        snap_client = HgproxyLaboratoryClient(
+            BASE_CONFIG,
+            transport=FakeHttpTransport(lambda *_: json_response(snap_payload)),
+        )
+        with self.assertRaises(LabSchemaError) as snap_ctx:
+            snap_client.fetch_laboratory_snapshot_page(
+                record="00123", released_from=NOW
+            )
+        self.assertEqual(snap_ctx.exception.code, "record_mismatch")
+
+        feed_payload = make_feed_payload(
+            record="00123", changes=[], next_cursor="c-1", has_more=False
+        )
+        feed_client = HgproxyLaboratoryClient(
+            BASE_CONFIG,
+            transport=FakeHttpTransport(lambda *_: json_response(feed_payload)),
+        )
+        with self.assertRaises(LabSchemaError) as feed_ctx:
+            feed_client.fetch_laboratory_changes_page(record="00123")
+        self.assertEqual(feed_ctx.exception.code, "record_mismatch")
 
     def test_rejects_naive_released_at_in_response(self) -> None:
         item = make_revision_payload(
-            record="00123", exam_name="Hb", value_text="12", released_at=NOW
+            record="123", exam_name="Hb", value_text="12", released_at=NOW
         )
         item["released_at"] = "2026-11-20T12:00:00"
-        payload = make_snapshot_payload(record="00123", results=[item])
+        payload = make_snapshot_payload(record="123", results=[item])
         client = HgproxyLaboratoryClient(
             BASE_CONFIG, transport=FakeHttpTransport(lambda *_: json_response(payload))
         )
@@ -237,7 +295,7 @@ class ClientSchemaAndPaginationTests(SimpleTestCase):
 
     def test_empty_terminal_feed_with_identical_cursor_is_valid_noop(self) -> None:
         payload = make_feed_payload(
-            record="00123", changes=[], next_cursor="cur-same", has_more=False
+            record="123", changes=[], next_cursor="cur-same", has_more=False
         )
         client = HgproxyLaboratoryClient(
             BASE_CONFIG, transport=FakeHttpTransport(lambda *_: json_response(payload))
@@ -252,7 +310,7 @@ class ClientSchemaAndPaginationTests(SimpleTestCase):
 
     def test_repeated_cursor_while_continuing_raises_loop_error(self) -> None:
         payload = make_feed_payload(
-            record="00123", changes=[], next_cursor="cur-same", has_more=True
+            record="123", changes=[], next_cursor="cur-same", has_more=True
         )
         client = HgproxyLaboratoryClient(
             BASE_CONFIG, transport=FakeHttpTransport(lambda *_: json_response(payload))
@@ -265,7 +323,7 @@ class ClientSchemaAndPaginationTests(SimpleTestCase):
 
     def test_snapshot_loop_on_next_cursor_raises_loop_error(self) -> None:
         payload = make_snapshot_payload(
-            record="00123", results=[], next_cursor="snap-1"
+            record="123", results=[], next_cursor="snap-1"
         )
         client = HgproxyLaboratoryClient(
             BASE_CONFIG, transport=FakeHttpTransport(lambda *_: json_response(payload))
@@ -282,10 +340,10 @@ class ClientSchemaAndPaginationTests(SimpleTestCase):
         )
         ok_pages = [
             json_response(
-                make_snapshot_payload(record="00123", results=[], next_cursor="p2")
+                make_snapshot_payload(record="123", results=[], next_cursor="p2")
             ),
             json_response(
-                make_snapshot_payload(record="00123", results=[], next_cursor=None)
+                make_snapshot_payload(record="123", results=[], next_cursor=None)
             ),
         ]
         client = HgproxyLaboratoryClient(
@@ -302,10 +360,10 @@ class ClientSchemaAndPaginationTests(SimpleTestCase):
         )
         bad_pages = [
             json_response(
-                make_snapshot_payload(record="00123", results=[], next_cursor="p2")
+                make_snapshot_payload(record="123", results=[], next_cursor="p2")
             ),
             json_response(
-                make_snapshot_payload(record="00123", results=[], next_cursor="p3")
+                make_snapshot_payload(record="123", results=[], next_cursor="p3")
             ),
         ]
         client = HgproxyLaboratoryClient(

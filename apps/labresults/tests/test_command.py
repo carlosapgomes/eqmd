@@ -115,33 +115,33 @@ class SyncLabResultsCommandTests(TestCase):
         id_hb, id_k = uuid.uuid4(), uuid.uuid4()
         id_na, id_cr = uuid.uuid4(), uuid.uuid4()
         boot_snap = _snap(
-            "00401",
+            "401",
             [
-                _rev("00401", "Ureia", "22", r_old),
-                _rev("00401", "Hb", "11.5", r_boot, id_hb),
-                _rev("00401", "Potássio", "4.0", r_boot, id_k),
+                _rev("401", "Ureia", "22", r_old),
+                _rev("401", "Hb", "11.5", r_boot, id_hb),
+                _rev("401", "Potássio", "4.0", r_boot, id_k),
             ],
             changes_cursor="cur-cmd-0",
         )
         inc1_enrich = _snap(
-            "00401",
-            [_rev("00401", "Creatinina", "1.2", r_new, id_cr)],
+            "401",
+            [_rev("401", "Creatinina", "1.2", r_new, id_cr)],
             changes_cursor="cur-e1",
         )
         inc1_feed = make_feed_payload(
-            record="00401",
+            record="401",
             has_more=False,
             next_cursor="cur-cmd-1",
-            changes=[fc("00401", 1, "created", "Creatinina", "1.2", r_new, rid=id_cr)],
+            changes=[fc("401", 1, "created", "Creatinina", "1.2", r_new, rid=id_cr)],
         )
         pub2 = r_boot + timedelta(minutes=20)
         inc2_feed = make_feed_payload(
-            record="00401",
+            record="401",
             has_more=False,
             next_cursor="cur-cmd-2",
             changes=[
                 fc(
-                    "00401",
+                    "401",
                     2,
                     "updated",
                     "Hb",
@@ -151,7 +151,7 @@ class SyncLabResultsCommandTests(TestCase):
                     rid=id_hb,
                     pub=pub2,
                 ),
-                fc("00401", 3, "created", "Sódio", "140", r_boot, rid=id_na, pub=pub2),
+                fc("401", 3, "created", "Sódio", "140", r_boot, rid=id_na, pub=pub2),
             ],
         )
         run_mode = {"step": "boot"}
@@ -227,14 +227,14 @@ class SyncLabResultsCommandTests(TestCase):
 
         pages = [
             make_snapshot_payload(
-                record="00402",
-                results=[_rev("00402", "Hb", "10.0", B0 + timedelta(hours=1))],
+                record="402",
+                results=[_rev("402", "Hb", "10.0", B0 + timedelta(hours=1))],
                 next_cursor="p2",
                 changes_cursor=None,
             ),
             make_snapshot_payload(
-                record="00402",
-                results=[_rev("00402", "Leucócitos", "8000", B0 + timedelta(hours=2))],
+                record="402",
+                results=[_rev("402", "Leucócitos", "8000", B0 + timedelta(hours=2))],
                 next_cursor=None,
                 changes_cursor="cur-dry",
             ),
@@ -263,7 +263,7 @@ class SyncLabResultsCommandTests(TestCase):
         patient, _ = make_admitted_patient(
             self.doctor, record_number="00403", admission_datetime=B0
         )
-        _bootstrap_empty(patient.pk, "00403", "cur-ready-0")
+        _bootstrap_empty(patient.pk, "403", "cur-ready-0")
         r1, res_id = B0 + timedelta(hours=3), uuid.uuid4()
         cache_keys = [
             f"timeline_filters_{patient.pk}",
@@ -276,21 +276,21 @@ class SyncLabResultsCommandTests(TestCase):
         before = _db_snapshot()
 
         enrich = _snap(
-            "00403", [_rev("00403", "Hb", "11.0", r1, res_id)], changes_cursor="e"
+            "403", [_rev("403", "Hb", "11.0", r1, res_id)], changes_cursor="e"
         )
         p1 = make_feed_payload(
-            record="00403",
+            record="403",
             has_more=True,
             next_cursor="cur-ready-1",
-            changes=[fc("00403", 1, "created", "Hb", "11.0", r1, rid=res_id)],
+            changes=[fc("403", 1, "created", "Hb", "11.0", r1, rid=res_id)],
         )
         p2 = make_feed_payload(
-            record="00403",
+            record="403",
             has_more=False,
             next_cursor="cur-ready-2",
             changes=[
                 fc(
-                    "00403",
+                    "403",
                     2,
                     "updated",
                     "Hb",
@@ -323,23 +323,23 @@ class SyncLabResultsCommandTests(TestCase):
         p2, _ = make_admitted_patient(
             self.doctor, record_number="00405", admission_datetime=B0
         )
-        _bootstrap_empty(p1.pk, "00404", "p1-cur-0")
-        _bootstrap_empty(p2.pk, "00405", "p2-cur-0")
+        _bootstrap_empty(p1.pk, "404", "p1-cur-0")
+        _bootstrap_empty(p2.pk, "405", "p2-cur-0")
         r_ok = B0 + timedelta(hours=2)
 
         def responder(url: str, *_: Any, **__: Any) -> HttpResponse:
-            if "/patients/00404/" in url:
+            if "/patients/404/" in url:
                 return err_response("invalid_cursor", status_code=400)
             if "/laboratory-results" in url:
                 return json_response(
-                    _snap("00405", [_rev("00405", "Plaquetas", "250000", r_ok)])
+                    _snap("405", [_rev("405", "Plaquetas", "250000", r_ok)])
                 )
             return json_response(
                 make_feed_payload(
-                    record="00405",
+                    record="405",
                     has_more=False,
                     next_cursor="p2-cur-1",
-                    changes=[fc("00405", 1, "created", "Plaquetas", "250000", r_ok)],
+                    changes=[fc("405", 1, "created", "Plaquetas", "250000", r_ok)],
                 )
             )
 
@@ -401,9 +401,9 @@ class SyncLabResultsCommandTests(TestCase):
         patient, _ = make_admitted_patient(
             self.doctor, record_number="00411", admission_datetime=B0
         )
-        _bootstrap_empty(patient.pk, "00411", "cur-same")
+        _bootstrap_empty(patient.pk, "411", "cur-same")
         feed = make_feed_payload(
-            record="00411", changes=[], next_cursor="cur-same", has_more=False
+            record="411", changes=[], next_cursor="cur-same", has_more=False
         )
         out = _run_cmd(lambda *_, **__: json_response(feed))
         self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 0)
@@ -450,7 +450,7 @@ class SyncLabResultsCommandTests(TestCase):
         r_rel = B0 + timedelta(hours=3)
         id1, id2 = uuid.uuid4(), uuid.uuid4()
         snap_new = _snap(
-            "00413", [_rev("00413", "Hb", "11.0", r_rel, id1)], changes_cursor="c1"
+            "413", [_rev("413", "Hb", "11.0", r_rel, id1)], changes_cursor="c1"
         )
         self._assert_dry_run_matches_real(
             patient.pk,
@@ -467,10 +467,10 @@ class SyncLabResultsCommandTests(TestCase):
         adm.admission_datetime = B0 + timedelta(minutes=15)
         adm.save(update_fields=["admission_datetime", "updated_at"])
         snap_upd = _snap(
-            "00413",
+            "413",
             [
-                _rev("00413", "Hb", "11.0", r_rel, id1),
-                _rev("00413", "Na", "140", r_rel, id2),
+                _rev("413", "Hb", "11.0", r_rel, id1),
+                _rev("413", "Na", "140", r_rel, id2),
             ],
             changes_cursor="c2",
         )
@@ -504,7 +504,7 @@ class SyncLabResultsCommandTests(TestCase):
         adm.admission_datetime = B0 + timedelta(minutes=45)
         adm.save(update_fields=["admission_datetime", "updated_at"])
         snap_conflict = _snap(
-            "00413", [_rev("00413", "Hb", "99.0", r_rel, id1)], changes_cursor="c3"
+            "413", [_rev("413", "Hb", "99.0", r_rel, id1)], changes_cursor="c3"
         )
         before_conflict = _db_snapshot()
         dry_err_out = StringIO()
@@ -539,8 +539,8 @@ class SyncLabResultsCommandTests(TestCase):
         _run_cmd(
             lambda *_, **__: json_response(
                 _snap(
-                    "00414",
-                    [_rev("00414", "Hb", "11.0", r_rel, id_hb)],
+                    "414",
+                    [_rev("414", "Hb", "11.0", r_rel, id_hb)],
                     changes_cursor="c1",
                 )
             ),
@@ -551,16 +551,16 @@ class SyncLabResultsCommandTests(TestCase):
         adm1.save(update_fields=["admission_datetime", "updated_at"])
 
         def responder(url: str, *_: Any, **__: Any) -> HttpResponse:
-            if "/patients/00414/" in url:
+            if "/patients/414/" in url:
                 return json_response(
                     _snap(
-                        "00414",
-                        [_rev("00414", "Hb", "99.9", r_rel, id_hb)],
+                        "414",
+                        [_rev("414", "Hb", "99.9", r_rel, id_hb)],
                         changes_cursor="c2",
                     )
                 )
             return json_response(
-                _snap("00415", [_rev("00415", "K", "4.2", r_rel)], changes_cursor="c3")
+                _snap("415", [_rev("415", "K", "4.2", r_rel)], changes_cursor="c3")
             )
 
         out = StringIO()

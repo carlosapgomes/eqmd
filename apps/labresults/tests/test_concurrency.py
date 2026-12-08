@@ -74,8 +74,8 @@ class IncrementalConcurrencyTests(TransactionTestCase):
             transport=FakeHttpTransport(
                 lambda *_: json_response(
                     _snap(
-                        "00701",
-                        [_rev("00701", "Hb", "12.0", r_boot, rid)],
+                        "701",
+                        [_rev("701", "Hb", "12.0", r_boot, rid)],
                         changes_cursor="c-0",
                     )
                 )
@@ -85,12 +85,12 @@ class IncrementalConcurrencyTests(TransactionTestCase):
 
         barrier = threading.Barrier(2, timeout=10)
         feed = make_feed_payload(
-            record="00701",
+            record="701",
             has_more=False,
             next_cursor="c-1",
             changes=[
                 make_feed_change(
-                    record="00701",
+                    record="701",
                     sequence=5,
                     change_type="updated",
                     exam_name="Hb",
@@ -144,8 +144,8 @@ class IncrementalConcurrencyTests(TransactionTestCase):
             transport=FakeHttpTransport(
                 lambda *_: json_response(
                     _snap(
-                        "00702",
-                        [_rev("00702", "Ureia", "30", r_boot, rid)],
+                        "702",
+                        [_rev("702", "Ureia", "30", r_boot, rid)],
                         changes_cursor="c-0",
                     )
                 )
@@ -162,12 +162,12 @@ class IncrementalConcurrencyTests(TransactionTestCase):
                 raise TimeoutError("discharge thread did not complete")
             return json_response(
                 make_feed_payload(
-                    record="00702",
+                    record="702",
                     has_more=False,
                     next_cursor="c-1",
                     changes=[
                         make_feed_change(
-                            record="00702",
+                            record="702",
                             sequence=3,
                             change_type="updated",
                             exam_name="Ureia",
@@ -231,8 +231,8 @@ class IncrementalConcurrencyTests(TransactionTestCase):
             transport=FakeHttpTransport(
                 lambda *_: json_response(
                     _snap(
-                        "00703",
-                        [_rev("00703", "Ureia", "30", r_boot, rid)],
+                        "703",
+                        [_rev("703", "Ureia", "30", r_boot, rid)],
                         changes_cursor="c-0",
                     )
                 )
@@ -259,12 +259,12 @@ class IncrementalConcurrencyTests(TransactionTestCase):
             corrected["done"] = True
             return json_response(
                 make_feed_payload(
-                    record="00703",
+                    record="703",
                     has_more=False,
                     next_cursor="c-1",
                     changes=[
                         make_feed_change(
-                            record="00703",
+                            record="703",
                             sequence=3,
                             change_type="updated",
                             exam_name="Ureia",
@@ -319,8 +319,8 @@ class IncrementalConcurrencyTests(TransactionTestCase):
             transport=FakeHttpTransport(
                 lambda *_: json_response(
                     _snap(
-                        "00704",
-                        [_rev("00704", "Ureia", "30", r_boot, rid)],
+                        "704",
+                        [_rev("704", "Ureia", "30", r_boot, rid)],
                         changes_cursor="c-0",
                     )
                 )
@@ -360,12 +360,12 @@ class IncrementalConcurrencyTests(TransactionTestCase):
             transport=FakeHttpTransport(
                 lambda *_: json_response(
                     make_feed_payload(
-                        record="00704",
+                        record="704",
                         has_more=False,
                         next_cursor="c-1",
                         changes=[
                             make_feed_change(
-                                record="00704",
+                                record="704",
                                 sequence=3,
                                 change_type="updated",
                                 exam_name="Ureia",

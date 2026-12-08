@@ -58,9 +58,12 @@ class ParserContractTests(TestCase):
         self.assertEqual(plain.identity_key, slash.identity_key)
         self.assertEqual(slash.remote_record, "00123456")
         self.assertEqual(plain.remote_record, "123456")
+        self.assertEqual(slash.transport_record, "123456")
+        self.assertEqual(plain.transport_record, "123456")
 
     def test_remote_record_preserves_leading_zeros(self):
         self.assertEqual(record_remote_record("000123"), "000123")
+        self.assertEqual(parse_record_number("000123").transport_record, "123")
         self.assertEqual(record_identity_key("000123"), "hospital:123")
         self.assertNotEqual(record_identity_key("000123"), record_remote_record("000123"))
 
@@ -84,6 +87,7 @@ class ParserContractTests(TestCase):
                 parsed = parse_record_number(raw)
                 self.assertEqual(parsed.kind, "legacy")
                 self.assertIsNone(parsed.remote_record)
+                self.assertIsNone(parsed.transport_record)
                 self.assertTrue(parsed.identity_key.startswith("legacy:"))
 
     def test_internal_prefixes_are_case_insensitive_and_trimmed_by_d2_set(self):
@@ -92,6 +96,7 @@ class ParserContractTests(TestCase):
                 parsed = parse_record_number(raw)
                 self.assertEqual(parsed.kind, "temporary")
                 self.assertIsNone(parsed.remote_record)
+                self.assertIsNone(parsed.transport_record)
         self.assertEqual(
             parse_record_number("\t\r\n TMP-AbC123 \u00a0").identity_key,
             "temporary:tmp-abc123",
@@ -102,6 +107,7 @@ class ParserContractTests(TestCase):
         self.assertEqual(parsed.kind, "duplicate")
         self.assertEqual(parsed.identity_key, "duplicate:dup-0001")
         self.assertIsNone(parsed.remote_record)
+        self.assertIsNone(parsed.transport_record)
 
     def test_void_marker_is_case_insensitive_and_never_a_hospital_number(self):
         for raw in ("123456::voided::plan:XYZ", "123456::VOIDED::plan:xyz", "TMP-ABC::Voided::p"):
@@ -109,6 +115,7 @@ class ParserContractTests(TestCase):
                 parsed = parse_record_number(raw)
                 self.assertEqual(parsed.kind, "voided")
                 self.assertIsNone(parsed.remote_record)
+                self.assertIsNone(parsed.transport_record)
                 self.assertTrue(parsed.identity_key.startswith("voided:"))
 
     def test_internal_and_voided_digits_are_not_extracted_as_remote(self):
@@ -121,6 +128,7 @@ class ParserContractTests(TestCase):
         self.assertEqual(parsed.kind, "hospital")
         self.assertEqual(parsed.identity_key, "hospital:0")
         self.assertEqual(parsed.remote_record, "0000")
+        self.assertIsNone(parsed.transport_record)
         self.assertTrue(parsed.is_all_zero)
         self.assertFalse(parse_record_number("0001").is_all_zero)
 
@@ -129,6 +137,7 @@ class ParserContractTests(TestCase):
         self.assertEqual(parsed.kind, "legacy")
         self.assertEqual(parsed.identity_key, "legacy:abc-123")
         self.assertIsNone(parsed.remote_record)
+        self.assertIsNone(parsed.transport_record)
 
     def test_overlong_and_non_ascii_digit_values_are_legacy(self):
         self.assertEqual(parse_record_number("1" * 51).kind, "legacy")
@@ -140,6 +149,31 @@ class ParserContractTests(TestCase):
         parsed = parse_record_number("000123")
         self.assertEqual(parsed.kind, "hospital")
         self.assertFalse(parsed.has_separator)
+
+    def test_transport_record_parity_with_remote_and_identity_key(self):
+        cases = (
+            "0012345/6",
+            "000123",
+            "123456",
+            "0000",
+            "TMP-123456",
+            "DUP-0001",
+            "123456::voided::plan:XYZ",
+            "  ABC-123 ",
+        )
+        for raw in cases:
+            with self.subTest(raw=raw):
+                parsed = parse_record_number(raw)
+                if parsed.kind == "hospital" and not parsed.is_all_zero:
+                    assert parsed.remote_record is not None
+                    self.assertEqual(
+                        parsed.transport_record, parsed.remote_record.lstrip("0")
+                    )
+                    self.assertEqual(
+                        parsed.identity_key, f"hospital:{parsed.transport_record}"
+                    )
+                else:
+                    self.assertIsNone(parsed.transport_record)
 
 
 class SqlParityTests(TestCase):

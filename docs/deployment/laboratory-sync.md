@@ -92,11 +92,12 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
   - `0`: execução concluída sem falhas, `no-op`, `disabled`, `already_running`
     ou `--dry-run` sem erros.
   - Diferente de `0`: falhas de seleção/cadastro (`missing_admission`,
-    `temporary_record`, `record_collision`), erros por paciente
-    (`cursor_invalid`, falhas transitórias esgotadas, conflitos de revisão
-    `revision_payload_conflict` e `immutable_association_conflict`) ou aborto
-    global (`unauthorized`, `cursor_signing_unavailable`, configuração
-    inválida, perda de lock, `unexpected_error`).
+    `temporary_record`, `record_collision`, `invalid_record`), erros por
+    paciente (`cursor_invalid`, `invalid_record`, `record_mismatch`, falhas
+    transitórias esgotadas, conflitos de revisão `revision_payload_conflict` e
+    `immutable_association_conflict`) ou aborto global (`unauthorized`,
+    `cursor_signing_unavailable`, configuração inválida, perda de lock,
+    `unexpected_error`).
 - **Logs sanitizados:** registram somente contagens agregadas e códigos de
   motivo estruturados (`never_collected`, `pending_coverage`, `empty_ready`,
   `noop`, `cursor_invalid`, etc.). Nomes, prontuários, valores de exames, URLs
@@ -136,6 +137,22 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
   liberação mais recente já existe localmente, o sistema a reconcilia item a
   item com segurança (aplicando novos itens ou revisões sem duplicar cards nem
   abortar o lote).
+- **Forma de transporte do prontuário:** nas consultas ao hgproxy
+  (`laboratory-results` e `laboratory-changes`), o cliente envia o número
+  hospitalar **sem zeros à esquerda** (ex.: um registro local `00655951` é
+  consultado como `655951`) e valida a resposta contra essa mesma forma, sem
+  tentativas por alias nem reescrita do prontuário armazenado ou da chave de
+  `LaboratorySyncState`.
+- **`record_mismatch`:** falha apenas o paciente afetado (código de saída
+  diferente de `0`, sem aborto global e sem escrita) quando o hgproxy retorna
+  um `record` divergente da forma sem zeros solicitada — inclusive se ecoar
+  zeros à esquerda. Verificar o cadastro do paciente no hgproxy e na origem
+  hospitalar.
+- **`invalid_record`:** falha apenas o paciente afetado (código de saída
+  diferente de `0`, sem aborto global e sem chamada HTTP ao hgproxy) quando o
+  prontuário atual não é um número hospitalar válido na seleção ou consiste
+  apenas em zeros (ex.: `0000`). Corrigir o prontuário no EquipeMed antes da
+  execução seguinte.
 
 ## Rollback seguro (sem exclusão de dados)
 

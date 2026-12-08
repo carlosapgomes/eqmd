@@ -72,9 +72,9 @@ class SameCardRevisionHistoryTests(TestCase):
         id_hb, id_leu = uuid.uuid4(), uuid.uuid4()
         ctx = bootstrap_ready_context(
             patient,
-            "00601",
+            "601",
             B0,
-            items=[_rev("00601", "Hemoglobina", "11.2", r_rel, id_hb)],
+            items=[_rev("601", "Hemoglobina", "11.2", r_rel, id_hb)],
             changes_cursor="c-0",
         )
         release = LaboratoryRelease.objects.get(patient=patient)
@@ -84,12 +84,12 @@ class SameCardRevisionHistoryTests(TestCase):
 
         pub_v2 = r_rel + timedelta(minutes=25)
         feed_update = make_feed_payload(
-            record="00601",
+            record="601",
             has_more=False,
             next_cursor="c-1",
             changes=[
                 make_feed_change(
-                    record="00601",
+                    record="601",
                     sequence=2,
                     change_type="updated",
                     exam_name="Hemoglobina",
@@ -100,7 +100,7 @@ class SameCardRevisionHistoryTests(TestCase):
                     published_at=pub_v2,
                 ),
                 make_feed_change(
-                    record="00601",
+                    record="601",
                     sequence=3,
                     change_type="created",
                     exam_name="Leucócitos",
@@ -141,7 +141,7 @@ class SameCardRevisionHistoryTests(TestCase):
         for key in cache_keys:
             cache.set(key, "stale", timeout=300)
         feed_replay = make_feed_payload(
-            record="00601",
+            record="601",
             has_more=False,
             next_cursor="c-2",
             changes=[feed_update["changes"][0]],
@@ -183,15 +183,15 @@ class SameCardRevisionHistoryTests(TestCase):
             self.doctor, record_number="00602", admission_datetime=B0
         )
         r_new = B0 + timedelta(hours=5)
-        ctx = bootstrap_ready_context(patient, "00602", B0, changes_cursor="c-0")
+        ctx = bootstrap_ready_context(patient, "602", B0, changes_cursor="c-0")
         id1, id2 = uuid.uuid4(), uuid.uuid4()
         feed = make_feed_payload(
-            record="00602",
+            record="602",
             has_more=False,
             next_cursor="c-1",
             changes=[
                 make_feed_change(
-                    record="00602",
+                    record="602",
                     sequence=1,
                     change_type="created",
                     exam_name="Ex1",
@@ -200,7 +200,7 @@ class SameCardRevisionHistoryTests(TestCase):
                     result_id=id1,
                 ),
                 make_feed_change(
-                    record="00602",
+                    record="602",
                     sequence=2,
                     change_type="created",
                     exam_name="Ex2",
@@ -216,10 +216,10 @@ class SameCardRevisionHistoryTests(TestCase):
                 return json_response(feed)
             return json_response(
                 _snap(
-                    "00602",
+                    "602",
                     [
-                        _rev("00602", "Ex1", "v1", r_new, id1),
-                        _rev("00602", "Ex2", "v2", r_new, id2),
+                        _rev("602", "Ex1", "v1", r_new, id1),
+                        _rev("602", "Ex2", "v2", r_new, id2),
                     ],
                 )
             )
@@ -245,16 +245,16 @@ class RevisionMonotonicityAndConflictTests(TestCase):
             self.doctor, record_number="00603", admission_datetime=B0
         )
         r_omitted = B0 + timedelta(hours=2)
-        ctx = bootstrap_ready_context(patient, "00603", B0, changes_cursor="c-0")
+        ctx = bootstrap_ready_context(patient, "603", B0, changes_cursor="c-0")
         id_a, id_b = uuid.uuid4(), uuid.uuid4()
 
         feed_p1 = make_feed_payload(
-            record="00603",
+            record="603",
             has_more=False,
             next_cursor="c-1",
             changes=[
                 make_feed_change(
-                    record="00603",
+                    record="603",
                     sequence=10,
                     change_type="created",
                     exam_name="B",
@@ -265,26 +265,26 @@ class RevisionMonotonicityAndConflictTests(TestCase):
             ],
         )
         snap_rev3 = _snap(
-            "00603",
+            "603",
             [
                 make_revision_payload(
-                    record="00603",
+                    record="603",
                     exam_name="A",
                     value_text="v3",
                     released_at=r_omitted,
                     revision=3,
                     result_id=id_a,
                 ),
-                _rev("00603", "B", "b1", r_omitted, id_b),
+                _rev("603", "B", "b1", r_omitted, id_b),
             ],
         )
         feed_p2 = make_feed_payload(
-            record="00603",
+            record="603",
             has_more=False,
             next_cursor="c-2",
             changes=[
                 make_feed_change(
-                    record="00603",
+                    record="603",
                     sequence=11,
                     change_type="updated",
                     exam_name="A",
@@ -294,7 +294,7 @@ class RevisionMonotonicityAndConflictTests(TestCase):
                     result_id=id_a,
                 ),
                 make_feed_change(
-                    record="00603",
+                    record="603",
                     sequence=12,
                     change_type="updated",
                     exam_name="A",
@@ -337,18 +337,18 @@ class RevisionMonotonicityAndConflictTests(TestCase):
         r1, rid, other_id = B0 + timedelta(hours=3), uuid.uuid4(), uuid.uuid4()
         ctx = bootstrap_ready_context(
             patient,
-            "00604",
+            "604",
             B0,
-            items=[_rev("00604", "Potássio", "4.0", r1, rid)],
+            items=[_rev("604", "Potássio", "4.0", r1, rid)],
             changes_cursor="c-0",
         )
         feed = make_feed_payload(
-            record="00604",
+            record="604",
             has_more=False,
             next_cursor="c-1",
             changes=[
                 make_feed_change(
-                    record="00604",
+                    record="604",
                     sequence=1,
                     change_type="created",
                     exam_name="Cálcio",
@@ -357,7 +357,7 @@ class RevisionMonotonicityAndConflictTests(TestCase):
                     result_id=other_id,
                 ),
                 make_feed_change(
-                    record="00604",
+                    record="604",
                     sequence=2,
                     change_type="updated",
                     exam_name="Potássio",
@@ -396,19 +396,19 @@ class RevisionMonotonicityAndConflictTests(TestCase):
         r1, rid = B0 + timedelta(hours=2), uuid.uuid4()
         bootstrap_ready_context(
             p1,
-            "00605",
+            "605",
             B0,
-            items=[_rev("00605", "Na", "139", r1, rid)],
+            items=[_rev("605", "Na", "139", r1, rid)],
             changes_cursor="c1",
         )
-        ctx2 = bootstrap_ready_context(p2, "00606", B0, changes_cursor="c2")
+        ctx2 = bootstrap_ready_context(p2, "606", B0, changes_cursor="c2")
         bad_feed = make_feed_payload(
-            record="00606",
+            record="606",
             has_more=False,
             next_cursor="c2-next",
             changes=[
                 make_feed_change(
-                    record="00606",
+                    record="606",
                     sequence=1,
                     change_type="updated",
                     exam_name="Na",

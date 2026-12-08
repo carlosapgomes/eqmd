@@ -96,21 +96,21 @@ class BootstrapLatestReleaseTests(TestCase):
         self, r_latest: datetime, id1: uuid.UUID, id2: uuid.UUID
     ) -> FakeHttpTransport:
         p1 = _snap(
-            "00555",
+            "555",
             [
-                _rev("00555", "Hemoglobina", "13.5", r_latest, id1),
-                _rev("00555", "Antigo", "1", B0 + timedelta(hours=3)),
+                _rev("555", "Hemoglobina", "13.5", r_latest, id1),
+                _rev("555", "Antigo", "1", B0 + timedelta(hours=3)),
             ],
             next_cursor="snap-p2",
             changes_cursor="feed-cur-cut",
             count=5,
         )
         p2 = _snap(
-            "00555",
+            "555",
             [
-                _rev("00555", "Leucócitos", "7200", r_latest, id2),
-                _rev("00555", "Exato em B", "2", B0),
-                _rev("00555", "Pré-admissão", "3", B0 - timedelta(hours=2)),
+                _rev("555", "Leucócitos", "7200", r_latest, id2),
+                _rev("555", "Exato em B", "2", B0),
+                _rev("555", "Pré-admissão", "3", B0 - timedelta(hours=2)),
             ],
             changes_cursor="feed-cur-cut",
             count=5,
@@ -149,8 +149,8 @@ class BootstrapLatestReleaseTests(TestCase):
             self.doctor, record_number="00777", admission_datetime=B0
         )
         page1 = _snap(
-            "00777",
-            [_rev("00777", "Sódio", "140", B0 + timedelta(hours=2))],
+            "777",
+            [_rev("777", "Sódio", "140", B0 + timedelta(hours=2))],
             next_cursor="snap-p2",
         )
 
@@ -185,13 +185,13 @@ class BootstrapLatestReleaseTests(TestCase):
                 if calls["n"] == 1:
                     return json_response(
                         _snap(
-                            "00888",
-                            [_rev("00888", "Potássio", "4.2", r1)],
+                            "888",
+                            [_rev("888", "Potássio", "4.2", r1)],
                             next_cursor="p2",
                             changes_cursor="cut-seq-10",
                         )
                     )
-                return json_response(_snap("00888", changes_cursor="cut-seq-10"))
+                return json_response(_snap("888", changes_cursor="cut-seq-10"))
             self.assertEqual(parse_qs(parsed.query)["cursor"], ["cut-seq-10"])
             change = {
                 "id": str(uuid.uuid4()),
@@ -200,11 +200,11 @@ class BootstrapLatestReleaseTests(TestCase):
                 "result_id": str(late_id),
                 "revision": 1,
                 "published_at": (r2 + timedelta(minutes=1)).isoformat(),
-                "result": _rev("00888", "Ureia", "35", r2, late_id),
+                "result": _rev("888", "Ureia", "35", r2, late_id),
             }
             return json_response(
                 make_feed_payload(
-                    record="00888",
+                    record="888",
                     has_more=False,
                     next_cursor="cut-seq-11",
                     changes=[change],
@@ -229,6 +229,30 @@ class BootstrapLatestReleaseTests(TestCase):
             record="00888", cursor=state.changes_cursor
         )
         self.assertEqual([c.result_id for c in feed_page.changes], [late_id])
+
+    def test_leading_zero_record_preserves_context_key_and_queries_stripped_record(
+        self,
+    ) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00655951", admission_datetime=B0
+        )
+        ctx = _ctx_for(patient)
+        self.assertEqual(ctx.normalized_record, "00655951")
+        snap = _snap(
+            "655951",
+            [_rev("655951", "Hemoglobina", "12.5", B0 + timedelta(hours=2))],
+            changes_cursor="cur-00655951",
+        )
+        transport = FakeHttpTransport(lambda *_: json_response(snap))
+        client = HgproxyLaboratoryClient(CONFIG, transport=transport)
+        outcome = bootstrap_patient_context(client, ctx)
+        self.assertEqual(outcome.status, "imported")
+        self.assertEqual(
+            urlparse(transport.calls[0]["url"]).path,
+            "/api/v1/patients/655951/laboratory-results",
+        )
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.normalized_record, "00655951")
 
 
 class BootstrapCoverageAndCensusTests(TestCase):

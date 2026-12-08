@@ -32,6 +32,7 @@ from apps.labresults.contracts import (
     parse_snapshot_page,
 )
 from apps.labresults.services.http_transport import HttpTransport, UrllibTransport
+from apps.patients.services.record_identity.normalization import parse_record_number
 
 RECORD_RE = re.compile(r"^[0-9]{1,50}\Z")
 RETRY_BACKOFF_BASE_SECONDS = 0.5
@@ -91,7 +92,10 @@ def build_client_config_from_settings() -> HgproxyClientConfig:
 def _require_record(record: str) -> str:
     if not isinstance(record, str) or not RECORD_RE.fullmatch(record):
         raise LabRequestContractError("invalid_record")
-    return record
+    transport_record = parse_record_number(record).transport_record
+    if transport_record is None:
+        raise LabRequestContractError("invalid_record")
+    return transport_record
 
 
 def _extract_error_code(body: bytes) -> str | None:

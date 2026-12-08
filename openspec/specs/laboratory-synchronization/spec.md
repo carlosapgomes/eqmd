@@ -33,15 +33,31 @@ The system SHALL query the valid current numeric record and use the current
 local admission timestamp as a strict release boundary. Local ambiguity checks
 SHALL share patient identity rules, ignoring legacy separators and leading
 zeros and excluding explicitly invalidated claims. Numeric API formatting SHALL
-remain compatible, preserving leading zeros in requests and response validation.
+send the hospital number without leading zeros — the form the upstream census
+uses — and validate the response against that same form; leading zeros SHALL
+neither distinguish local identities nor be transmitted, and stored records
+SHALL NOT be rewritten.
 
 #### Scenario: Numeric record normalization
 
 - **WHEN** a valid local record contains presentation separators
 - **THEN** the API receives its normalized numeric textual form
-- **AND** leading zeros remain preserved in the API request, not distinct
+- **AND** leading zeros are removed from the request, not treated as distinct
   local ownership identities
-- **AND** the stored EquipeMed record is not rewritten
+- **AND** the stored EquipeMed record and the saved context key are not rewritten
+
+#### Scenario: Upstream echoes a different form
+
+- **WHEN** the source response carries a record that differs from the
+  zero-stripped form that was requested
+- **THEN** the patient fails with record_mismatch and no result is written
+- **AND** no alias or zero-padded retry is attempted
+
+#### Scenario: All-zero record is not queried
+
+- **WHEN** the current numeric record consists only of zeros
+- **THEN** the patient fails with invalid_record before any HTTP call
+- **AND** other patients are still processed
 
 #### Scenario: Invalid local prerequisites
 

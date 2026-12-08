@@ -20,7 +20,11 @@ Registros de decisões arquiteturais importantes do projeto.
 - [ADR-0006 — Impressão 3-up do lote de exames via
   fill-crop-stack][adr-0006]
   — _Accepted (2026-11-07)_
+- [ADR-0008 — Transporte do número hospitalar sem zeros à
+  esquerda][adr-0008]
+  — _Accepted (2026-12-08)_
 
+[adr-0008]: ADR-0008-transport-without-leading-zeros.md
 [adr-0006]: ADR-0006-exam-batch-fill-crop-stack-3up-printing.md
 [adr-0005]: ADR-0005-migracao-producao-eon-etapa1.md
 [adr-0004]: ADR-0004-bounded-production-image-security-remediation.md

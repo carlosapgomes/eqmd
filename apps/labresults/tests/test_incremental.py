@@ -97,24 +97,24 @@ class IncrementalCatchUpTests(TestCase):
         r_pre = B0 - timedelta(hours=1)
         ctx = bootstrap_ready_context(
             patient,
-            "00501",
+            "501",
             B0,
-            items=[_rev("00501", "Hb", "12.0", r_boot)],
+            items=[_rev("501", "Hb", "12.0", r_boot)],
             changes_cursor="c-boot",
         )
         id_new, id_late = uuid.uuid4(), uuid.uuid4()
         p1 = _feed(
-            "00501",
+            "501",
             [
-                _chg("00501", 11, "created", "Sódio", "140", r_new, rid=id_new),
-                _chg("00501", 12, "created", "Pré", "99", r_pre),
+                _chg("501", 11, "created", "Sódio", "140", r_new, rid=id_new),
+                _chg("501", 12, "created", "Pré", "99", r_pre),
             ],
             "c-p2",
             has_more=True,
         )
         p2 = _feed(
-            "00501",
-            [_chg("00501", 13, "created", "PCR Tardio", "18", r_late, rid=id_late)],
+            "501",
+            [_chg("501", 13, "created", "PCR Tardio", "18", r_late, rid=id_late)],
             "c-p3",
         )
 
@@ -124,11 +124,11 @@ class IncrementalCatchUpTests(TestCase):
                 return json_response(p1 if qs["cursor"] == ["c-boot"] else p2)
             rf = qs["released_from"][0]
             item = (
-                _rev("00501", "Sódio", "140", r_new, id_new)
+                _rev("501", "Sódio", "140", r_new, id_new)
                 if rf == r_new.isoformat()
-                else _rev("00501", "PCR Tardio", "18", r_late, id_late)
+                else _rev("501", "PCR Tardio", "18", r_late, id_late)
             )
-            return json_response(_snap("00501", [item]))
+            return json_response(_snap("501", [item]))
 
         client = HgproxyLaboratoryClient(CONFIG, transport=FakeHttpTransport(responder))
         outcome = sync_patient_context_incremental(client, ctx)
@@ -148,12 +148,12 @@ class IncrementalCatchUpTests(TestCase):
         )
         ctx = bootstrap_ready_context(
             patient,
-            "00502",
+            "502",
             B0,
-            items=[_rev("00502", "Hb", "13.0", B0 + timedelta(hours=3))],
+            items=[_rev("502", "Hb", "13.0", B0 + timedelta(hours=3))],
             changes_cursor="c-end",
         )
-        empty = _feed("00502", [], "c-end")
+        empty = _feed("502", [], "c-end")
         client = HgproxyLaboratoryClient(
             CONFIG, transport=FakeHttpTransport(lambda *_: json_response(empty))
         )
@@ -165,6 +165,49 @@ class IncrementalCatchUpTests(TestCase):
         self.assertEqual(
             LaboratorySyncState.objects.get(patient=patient).changes_cursor, "c-end"
         )
+
+    def test_leading_zero_record_preserves_context_key_and_queries_stripped_record(
+        self,
+    ) -> None:
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00655951", admission_datetime=B0
+        )
+        r_boot = B0 + timedelta(hours=2)
+        r_new = B0 + timedelta(hours=4)
+        ctx = bootstrap_ready_context(
+            patient,
+            "655951",
+            B0,
+            items=[_rev("655951", "Hb", "12.0", r_boot)],
+            changes_cursor="c-0",
+        )
+        self.assertEqual(ctx.normalized_record, "00655951")
+        id_new = uuid.uuid4()
+        feed = _feed(
+            "655951",
+            [_chg("655951", 1, "created", "Sódio", "140", r_new, rid=id_new)],
+            "c-1",
+        )
+        enrich = _snap("655951", [_rev("655951", "Sódio", "140", r_new, id_new)])
+
+        def responder(url: str, *_: object) -> HttpResponse:
+            if urlparse(url).path.endswith("/laboratory-changes"):
+                return json_response(feed)
+            return json_response(enrich)
+
+        transport = FakeHttpTransport(responder)
+        client = HgproxyLaboratoryClient(CONFIG, transport=transport)
+        outcome = sync_patient_context_incremental(client, ctx)
+        self.assertEqual(outcome.status, "updated")
+        self.assertEqual(
+            [urlparse(call["url"]).path for call in transport.calls],
+            [
+                "/api/v1/patients/655951/laboratory-changes",
+                "/api/v1/patients/655951/laboratory-results",
+            ],
+        )
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.normalized_record, "00655951")
 
 
 class OmittedGroupAndEnrichmentTests(TestCase):
@@ -182,13 +225,13 @@ class OmittedGroupAndEnrichmentTests(TestCase):
         )
         ctx = bootstrap_ready_context(
             patient,
-            "00503",
+            "503",
             B0,
-            items=[_rev("00503", "Glicose", "95", B0 + timedelta(hours=5))],
+            items=[_rev("503", "Glicose", "95", B0 + timedelta(hours=5))],
             changes_cursor="c-1",
         )
         chg = _chg(
-            "00503",
+            "503",
             20,
             "updated",
             "Omitido",
@@ -196,7 +239,7 @@ class OmittedGroupAndEnrichmentTests(TestCase):
             B0 + timedelta(hours=1),
             rev=2,
         )
-        feed = _feed("00503", [chg], "c-2")
+        feed = _feed("503", [chg], "c-2")
         client = HgproxyLaboratoryClient(
             CONFIG, transport=FakeHttpTransport(lambda *_: json_response(feed))
         )
@@ -215,15 +258,15 @@ class OmittedGroupAndEnrichmentTests(TestCase):
         r_omitted = B0 + timedelta(hours=2)
         ctx = bootstrap_ready_context(
             patient,
-            "00504",
+            "504",
             B0,
-            items=[_rev("00504", "Hb", "14.1", B0 + timedelta(hours=6))],
+            items=[_rev("504", "Hb", "14.1", B0 + timedelta(hours=6))],
             changes_cursor="c-feed-1",
         )
         id_a, id_b = uuid.uuid4(), uuid.uuid4()
         feed = _feed(
-            "00504",
-            [_chg("00504", 30, "created", "Item B", "20", r_omitted, rid=id_b)],
+            "504",
+            [_chg("504", 30, "created", "Item B", "20", r_omitted, rid=id_b)],
             "c-feed-2",
         )
         expected_before = (r_omitted + timedelta(microseconds=1)).isoformat()
@@ -238,16 +281,16 @@ class OmittedGroupAndEnrichmentTests(TestCase):
             if "cursor" not in qs:
                 return json_response(
                     _snap(
-                        "00504",
-                        [_rev("00504", "Item A", "10", r_omitted, id_a)],
+                        "504",
+                        [_rev("504", "Item A", "10", r_omitted, id_a)],
                         next_cursor="snap-p2",
                         changes_cursor="c-enrich-ahead",
                     )
                 )
             return json_response(
                 _snap(
-                    "00504",
-                    [_rev("00504", "Item B", "20", r_omitted, id_b)],
+                    "504",
+                    [_rev("504", "Item B", "20", r_omitted, id_b)],
                     changes_cursor="c-enrich-ahead",
                 )
             )
@@ -273,10 +316,10 @@ class OmittedGroupAndEnrichmentTests(TestCase):
         patient, _ = make_admitted_patient(
             self.doctor, record_number="00505", admission_datetime=B0
         )
-        ctx = bootstrap_ready_context(patient, "00505", B0, changes_cursor="c-feed-1")
+        ctx = bootstrap_ready_context(patient, "505", B0, changes_cursor="c-feed-1")
         feed = _feed(
-            "00505",
-            [_chg("00505", 1, "created", "TGO", "30", B0 + timedelta(hours=2))],
+            "505",
+            [_chg("505", 1, "created", "TGO", "30", B0 + timedelta(hours=2))],
             "c-feed-2",
         )
 
@@ -301,17 +344,17 @@ class OmittedGroupAndEnrichmentTests(TestCase):
         r_existing = B0 + timedelta(hours=4)
         ctx = bootstrap_ready_context(
             patient,
-            "00506",
+            "506",
             B0,
-            items=[_rev("00506", "Ureia", "32", r_existing)],
+            items=[_rev("506", "Ureia", "32", r_existing)],
             changes_cursor="c-1",
         )
         new_id = uuid.uuid4()
         feed = _feed(
-            "00506",
+            "506",
             [
                 _chg(
-                    "00506",
+                    "506",
                     5,
                     "updated",
                     "Creatinina",
@@ -349,15 +392,15 @@ class AtomicPageAndReplayTests(TestCase):
         )
         r1, r2 = B0 + timedelta(hours=2), B0 + timedelta(hours=4)
         id1, id2 = uuid.uuid4(), uuid.uuid4()
-        ctx = bootstrap_ready_context(patient, "00507", B0, changes_cursor="c-0")
+        ctx = bootstrap_ready_context(patient, "507", B0, changes_cursor="c-0")
         p1 = _feed(
-            "00507",
-            [_chg("00507", 1, "created", "P1", "10", r1, rid=id1)],
+            "507",
+            [_chg("507", 1, "created", "P1", "10", r1, rid=id1)],
             "c-1",
             has_more=True,
         )
         p2 = _feed(
-            "00507", [_chg("00507", 2, "created", "P2", "20", r2, rid=id2)], "c-2"
+            "507", [_chg("507", 2, "created", "P2", "20", r2, rid=id2)], "c-2"
         )
 
         def responder(url: str, *_: object) -> HttpResponse:
@@ -367,11 +410,11 @@ class AtomicPageAndReplayTests(TestCase):
                 return json_response(p1 if qs["cursor"] == ["c-0"] else p2)
             rf = qs["released_from"][0]
             item = (
-                _rev("00507", "P1", "10", r1, id1)
+                _rev("507", "P1", "10", r1, id1)
                 if rf == r1.isoformat()
-                else _rev("00507", "P2", "20", r2, id2)
+                else _rev("507", "P2", "20", r2, id2)
             )
-            return json_response(_snap("00507", [item]))
+            return json_response(_snap("507", [item]))
 
         client = HgproxyLaboratoryClient(CONFIG, transport=FakeHttpTransport(responder))
         original_save: Any = (
@@ -409,13 +452,13 @@ class AtomicPageAndReplayTests(TestCase):
         r1, rid = B0 + timedelta(hours=3), uuid.uuid4()
         ctx = bootstrap_ready_context(
             patient,
-            "00508",
+            "508",
             B0,
-            items=[_rev("00508", "Ferro", "80", r1, rid)],
+            items=[_rev("508", "Ferro", "80", r1, rid)],
             changes_cursor="c-1",
         )
         replay = _feed(
-            "00508", [_chg("00508", 2, "created", "Ferro", "80", r1, rid=rid)], "c-2"
+            "508", [_chg("508", 2, "created", "Ferro", "80", r1, rid=rid)], "c-2"
         )
         client = HgproxyLaboratoryClient(
             CONFIG, transport=FakeHttpTransport(lambda *_: json_response(replay))
@@ -433,7 +476,7 @@ class AtomicPageAndReplayTests(TestCase):
         patient, _ = make_admitted_patient(
             self.doctor, record_number="00509", admission_datetime=B0
         )
-        ctx = bootstrap_ready_context(patient, "00509", B0, changes_cursor="c-keep")
+        ctx = bootstrap_ready_context(patient, "509", B0, changes_cursor="c-keep")
         client = HgproxyLaboratoryClient(
             CONFIG,
             transport=FakeHttpTransport(
