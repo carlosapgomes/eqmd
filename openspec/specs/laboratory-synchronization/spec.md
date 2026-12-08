@@ -266,6 +266,12 @@ committing results. A changed admission, admission timestamp or record SHALL
 start a new initial-import context while preserving prior events and history.
 A status change alone SHALL NOT delete results or reset a valid context.
 
+When the new context's latest eligible release already exists locally, the
+system SHALL reconcile it item by item with the same revision semantics as
+incremental catch-up instead of aborting the command. Identical redelivery
+SHALL write nothing. Aggregate counts SHALL distinguish a release created by
+the initial import from a pre-existing release that gained items or revisions.
+
 #### Scenario: Patient is discharged during an API call
 
 - **WHEN** the patient's status ceases to be Internado before commit
@@ -298,6 +304,30 @@ A status change alone SHALL NOT delete results or reset a valid context.
 - **WHEN** an unrelated historical claim is invalidated
 - **THEN** that fact alone does not reset the selected context or cursor
 
+#### Scenario: New context re-delivers an existing release with additional items
+
+- **GIVEN** a previous context imported a release and the source later published
+  one more item into that same release
+- **WHEN** a new context's initial import selects that release
+- **THEN** the existing release and card gain only the new item
+- **AND** the run continues with the remaining patients and does not abort
+- **AND** the summary counts the release as updated, not created
+
+#### Scenario: New context re-delivers an identical release
+
+- **WHEN** a new context's initial import selects a release whose payload is
+  identical to the locally stored one
+- **THEN** nothing is written and the card shows no update indicator
+- **AND** the context becomes ready with the continuation cursor
+
+#### Scenario: New context re-delivers a conflicting revision
+
+- **GIVEN** the existing release contains an external result at the same revision
+  with different content
+- **WHEN** a new context's initial import re-delivers that release
+- **THEN** the patient fails with a structured revision-conflict reason code
+- **AND** the local data and checkpoint are preserved and other patients proceed
+
 ### Requirement: Scheduled command and non-mutating preview
 
 The system SHALL provide `sync_lab_results` for periodic non-interactive use,
@@ -328,7 +358,9 @@ SHALL use the same import rules without changing durable application state.
 The system SHALL use finite HTTP timeouts/retries and prevent simultaneous
 command executions across hosts. Patient-specific failures SHALL preserve the
 last valid checkpoint and permit other patients to proceed. Authentication or
-configuration failures SHALL abort globally. Invalid cursors SHALL NOT be reset
+configuration failures SHALL abort globally. An unexpected local exception
+SHALL also abort globally and SHALL be reported with its exception type only,
+never its message or content. Invalid cursors SHALL NOT be reset
 automatically.
 
 #### Scenario: Transient failure
@@ -370,6 +402,16 @@ automatically.
 - **THEN** the affected import unit fails without silent truncation
 - **AND** continuation means has_more=true for the feed or non-null next_cursor
   for a snapshot, not an empty terminal feed with the same cursor
+
+#### Scenario: Unexpected local exception
+
+- **WHEN** a local database, operating-system or value/type error escapes a
+  patient's processing
+- **THEN** the run reports status aborted with reason unexpected_error and exits
+  non-zero
+- **AND** the sanitized log records the exception type name and nothing else
+  about the exception
+- **AND** patients not yet reached are not queried in that run
 
 ### Requirement: Sanitized operation without a completeness guarantee
 
