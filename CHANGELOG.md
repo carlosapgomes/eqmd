@@ -6,6 +6,39 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-07
+
+### Fixed — importação inicial sobre release já existente
+
+- `sync_lab_results` não aborta mais o lote quando a importação inicial de um
+  contexto novo (edição de data de admissão ou correção de prontuário de um
+  paciente internado) reencontra uma liberação já importada que recebeu itens
+  adicionais: o delta é aplicado por item com a semântica de revisão do
+  caminho incremental (`materialize_release`), sem duplicar release ou card e
+  sem alterar o instante de liberação nem a criação do card.
+- Conflitos reais (mesma revisão com outro conteúdo; resultado pertencente a
+  outra release) passam a ser falha por paciente (`revision_payload_conflict`,
+  `immutable_association_conflict`) em vez de `ValueError` com aborto global.
+- Aborto global por exceção local inesperada continua existindo como rede de
+  segurança, mas registra `unexpected_error type=<classe>` no log sanitizado,
+  sem mensagem, traceback ou conteúdo clínico.
+- Resumo agregado fiel: `created_releases`/`created_items` apenas para release
+  nova; `updated_releases`/`updated_items` para release pré-existente alterada;
+  replay idêntico não altera contadores nem o indicador de atualização do card;
+  `--dry-run` produz as mesmas contagens da execução real.
+- Incidente de produção que motivou a correção: execução agendada de
+  2026-12-07 abortou em 106 de 116 pacientes por `unexpected_error` após uma
+  correção de horário de admissão; detalhes no Evidence Pack.
+
+### Changed — documentação
+
+- Change `fix-bootstrap-existing-release-abort` arquivada; specs de
+  sincronização laboratorial e de resultados laboratoriais sincronizadas.
+- Runbook `docs/deployment/laboratory-sync.md`: novos códigos de motivo e
+  procedimento para `status=aborted` com `unexpected_error`.
+- [Release Evidence Pack da v0.14.1](docs/releases/2026-12-07_v0.14.1.md).
+  Sem migration; rollback é o redeploy do digest da v0.14.0.
+
 ## [0.14.0] - 2026-12-06
 
 ### Added — unicidade canônica de prontuários no PostgreSQL
