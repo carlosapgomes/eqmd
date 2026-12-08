@@ -3,6 +3,7 @@
 import http.client
 import io
 import urllib.error
+import urllib.request
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
