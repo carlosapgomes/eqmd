@@ -80,6 +80,13 @@
     </div>
     {% endif %}
 
+    {% if prefill_source_datetime %}
+    <div class="alert alert-info" role="alert">
+      <i class="bi bi-info-circle me-2"></i>
+      Campos pré-preenchidos a partir da última evolução de {{ prefill_source_datetime|date:"d/m/Y H:i" }}. Revise o conteúdo antes de salvar.
+    </div>
+    {% endif %}
+
     <form method="post" class="needs-validation" novalidate>
       {% csrf_token %}
       

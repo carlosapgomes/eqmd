@@ -159,3 +159,91 @@ o período de internação."""
         # Should preserve breaks after periods in lists
         self.assertIn("tórax.\n-", result)
         self.assertIn("completo.\n-", result)
+
+    def test_clean_text_field_preserves_ordered_lists(self):
+        """Ordered list items separated by single newlines must stay on separate lines."""
+        dot_list = "Lista de problemas\n1. HAS\n2. DM2\n3. DRC"
+        self.assertEqual(
+            clean_text_field(dot_list),
+            "Lista de problemas\n1. HAS\n2. DM2\n3. DRC",
+        )
+
+        paren_list = "Condutas\n1) Manter hidratação\n2) Reavaliar amanhã"
+        self.assertEqual(
+            clean_text_field(paren_list),
+            "Condutas\n1) Manter hidratação\n2) Reavaliar amanhã",
+        )
+
+    def test_clean_text_field_preserves_bullet_lists(self):
+        """Bullet list markers (-, *, +, •) must preserve preceding single newlines."""
+        bullet_text = "Exames\n- Hemograma\n* Ureia\n+ Creatinina\n• Sódio"
+        self.assertEqual(
+            clean_text_field(bullet_text),
+            "Exames\n- Hemograma\n* Ureia\n+ Creatinina\n• Sódio",
+        )
+
+    def test_clean_text_field_preserves_markdown_headings(self):
+        """Single newlines before and after Markdown headings (# to ######) are kept."""
+        text = (
+            "Evolução favorável\n"
+            "### Conduta\n"
+            "Manter analgesia\n"
+            "# Título 1\n"
+            "## Título 2\n"
+            "###### Título 6\n"
+            "Observação final"
+        )
+        self.assertEqual(
+            clean_text_field(text),
+            "Evolução favorável\n"
+            "### Conduta\n"
+            "Manter analgesia\n"
+            "# Título 1\n"
+            "## Título 2\n"
+            "###### Título 6\n"
+            "Observação final",
+        )
+
+    def test_clean_text_field_unwraps_wrapped_prose_around_lists_and_headings(self):
+        """Mid-sentence breaks unwrap even when adjacent to headings and lists."""
+        text = (
+            "### Conduta\n"
+            "Manter analgesia\n"
+            "e hidratação venosa\n"
+            "1. Dipirona\n"
+            "de horário\n"
+            "2. Omeprazol"
+        )
+        self.assertEqual(
+            clean_text_field(text),
+            "### Conduta\n"
+            "Manter analgesia e hidratação venosa\n"
+            "1. Dipirona de horário\n"
+            "2. Omeprazol",
+        )
+
+    def test_discharge_report_save_preserves_lists_and_headings(self):
+        """DischargeReport.save() keeps ordered lists, bullet lists, and headings intact."""
+        report = DischargeReport.objects.create(
+            patient=self.patient,
+            created_by=self.user,
+            updated_by=self.user,
+            event_datetime=timezone.now(),
+            admission_date=date(2024, 1, 1),
+            discharge_date=date(2024, 1, 7),
+            medical_specialty="Clínica Médica",
+            problems_and_diagnosis="1. HAS\n2. DM2",
+            exams_list="- Hemograma\n* Ureia\n+ Creatinina\n• Eletrólitos",
+            inpatient_medical_history="Paciente evoluiu bem\n### Conduta\nManter seguimento",
+        )
+        report.refresh_from_db()
+
+        self.assertEqual(report.problems_and_diagnosis, "1. HAS\n2. DM2")
+        self.assertEqual(
+            report.exams_list,
+            "- Hemograma\n* Ureia\n+ Creatinina\n• Eletrólitos",
+        )
+        self.assertEqual(
+            report.inpatient_medical_history,
+            "Paciente evoluiu bem\n### Conduta\nManter seguimento",
+        )

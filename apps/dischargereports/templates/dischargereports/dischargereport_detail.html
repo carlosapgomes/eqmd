@@ -1,7 +1,58 @@
 {% extends 'base_app.html' %}
 {% load static %}
+{% load markdown_tags %}
 
 {% block title %}Relatório de Alta - {{ report.patient.name }}{% endblock %}
+
+{% block extra_head %}
+<style>
+  .markdown-content {
+    line-height: 1.6;
+  }
+
+  .markdown-content h1,
+  .markdown-content h2,
+  .markdown-content h3,
+  .markdown-content h4,
+  .markdown-content h5,
+  .markdown-content h6 {
+    margin-top: 1.5rem;
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+  }
+
+  .markdown-content p {
+    margin-bottom: 1rem;
+  }
+
+  .markdown-content ul,
+  .markdown-content ol {
+    margin-bottom: 1rem;
+    padding-left: 2rem;
+  }
+
+  .markdown-content blockquote {
+    border-left: 4px solid #dee2e6;
+    padding-left: 1rem;
+    margin: 1rem 0;
+    color: #6c757d;
+  }
+
+  .markdown-content code {
+    background-color: #f8f9fa;
+    padding: 0.2rem 0.4rem;
+    border-radius: 0.25rem;
+    font-size: 0.875em;
+  }
+
+  .markdown-content pre {
+    background-color: #f8f9fa;
+    padding: 1rem;
+    border-radius: 0.375rem;
+    overflow-x: auto;
+  }
+</style>
+{% endblock %}
 
 {% block app_content %}
 <!-- Header with breadcrumb -->
@@ -133,7 +184,7 @@
               <div class="mb-3">
                 <h6>Problemas e Diagnósticos</h6>
                 <div class="border p-3 bg-light">
-                  {{ report.problems_and_diagnosis|linebreaks }}
+                  <div class="markdown-content">{{ report.problems_and_diagnosis|markdown }}</div>
                 </div>
               </div>
               {% endif %}
@@ -142,7 +193,7 @@
               <div class="mb-3">
                 <h6>História da Admissão</h6>
                 <div class="border p-3 bg-light">
-                  {{ report.admission_history|linebreaks }}
+                  <div class="markdown-content">{{ report.admission_history|markdown }}</div>
                 </div>
               </div>
               {% endif %}
@@ -151,7 +202,7 @@
               <div class="mb-3">
                 <h6>Lista de Exames</h6>
                 <div class="border p-3 bg-light">
-                  {{ report.exams_list|linebreaks }}
+                  <div class="markdown-content">{{ report.exams_list|markdown }}</div>
                 </div>
               </div>
               {% endif %}
@@ -160,7 +211,7 @@
               <div class="mb-3">
                 <h6>Lista de Procedimentos</h6>
                 <div class="border p-3 bg-light">
-                  {{ report.procedures_list|linebreaks }}
+                  <div class="markdown-content">{{ report.procedures_list|markdown }}</div>
                 </div>
               </div>
               {% endif %}
@@ -169,7 +220,7 @@
               <div class="mb-3">
                 <h6>História Médica da Internação</h6>
                 <div class="border p-3 bg-light">
-                  {{ report.inpatient_medical_history|linebreaks }}
+                  <div class="markdown-content">{{ report.inpatient_medical_history|markdown }}</div>
                 </div>
               </div>
               {% endif %}
@@ -178,7 +229,7 @@
               <div class="mb-3">
                 <h6>Status da Alta</h6>
                 <div class="border p-3 bg-light">
-                  {{ report.discharge_status|linebreaks }}
+                  <div class="markdown-content">{{ report.discharge_status|markdown }}</div>
                 </div>
               </div>
               {% endif %}
@@ -187,7 +238,7 @@
               <div class="mb-3">
                 <h6>Recomendações de Alta</h6>
                 <div class="border p-3 bg-light">
-                  {{ report.discharge_recommendations|linebreaks }}
+                  <div class="markdown-content">{{ report.discharge_recommendations|markdown }}</div>
                 </div>
               </div>
               {% endif %}

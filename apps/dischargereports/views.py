@@ -27,6 +27,7 @@ from .forms import (
     DischargeReportUpdateForm,
 )
 from .models import DischargeReport
+from .services.evolution_prefill import build_evolution_prefill
 from .services.pdf_generator import DischargeReportPDFGenerator
 from .services.permissions import (
     can_delete_discharge_report,
@@ -132,6 +133,19 @@ class DischargeReportCreateView(LoginRequiredMixin, CreateView):
 
         return super().dispatch(request, *args, **kwargs)
 
+    def _get_evolution_prefill(self):
+        if not hasattr(self, "_evolution_prefill"):
+            self._evolution_prefill = build_evolution_prefill(self.patient)
+        return self._evolution_prefill
+
+    def get_initial(self):
+        """Pre-fill clinical sections from the patient's latest published DailyNote."""
+        initial = super().get_initial()
+        prefill = self._get_evolution_prefill()
+        if prefill is not None:
+            initial.update(prefill.to_initial_dict())
+        return initial
+
     def get_form_kwargs(self):
         """Pass patient to form."""
         kwargs = super().get_form_kwargs()
@@ -141,8 +155,12 @@ class DischargeReportCreateView(LoginRequiredMixin, CreateView):
     def get_context_data(self, **kwargs):
         """Add patient context."""
         context = super().get_context_data(**kwargs)
+        prefill = self._get_evolution_prefill()
         context["patient"] = self.patient
         context["can_finalize"] = is_doctor_or_resident(self.request.user)
+        context["prefill_source_datetime"] = (
+            prefill.source_datetime if prefill is not None else None
+        )
         return context
 
     def get_success_url(self):
@@ -198,9 +216,7 @@ class DischargeReportDuplicateView(LoginRequiredMixin, CreateView):
 
     def dispatch(self, request, *args, **kwargs):
         """Load the source report and check patient access (design D1)."""
-        self.source = get_object_or_404(
-            visible_discharge_reports(), pk=kwargs["pk"]
-        )
+        self.source = get_object_or_404(visible_discharge_reports(), pk=kwargs["pk"])
         self.patient = self.source.patient
 
         if not can_access_patient(request.user, self.patient):

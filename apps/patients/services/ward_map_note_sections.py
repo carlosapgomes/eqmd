@@ -44,17 +44,24 @@ class NoteSections:
     evolucao: str = ""
 
 
-def split_note_sections(content: str) -> NoteSections:
+def split_note_sections(
+    content: str,
+    *,
+    markers: tuple[str, ...] = MARKERS,
+    strip_marker_heading: bool = False,
+) -> NoteSections:
     """Split raw note markdown into marker sections and residual text."""
     sections_raw: list[tuple[str, list[Line]]] = []
     residual: list[Line] = []
     current_lines: list[Line] | None = None
     fence: tuple[str, int] | None = None
     for line in _parse_lines(content):
-        current_lines, fence = _step(line, sections_raw, residual, current_lines, fence)
+        current_lines, fence = _step(
+            line, sections_raw, residual, current_lines, fence, markers=markers
+        )
     if not sections_raw:
         return NoteSections(evolucao=content)
-    return _finish(sections_raw, residual)
+    return _finish(sections_raw, residual, strip_marker_heading=strip_marker_heading)
 
 
 def _parse_lines(content: str) -> list[Line]:
@@ -81,6 +88,8 @@ def _step(
     residual: list[Line],
     current_lines: list[Line] | None,
     fence: tuple[str, int] | None,
+    *,
+    markers: tuple[str, ...] = MARKERS,
 ) -> tuple[list[Line] | None, tuple[str, int] | None]:
     """Advance the splitter by one line; return new state."""
     text = line[0]
@@ -93,7 +102,7 @@ def _step(
         return current_lines, opened
     heading = _heading(text)
     if heading is not None:
-        return _handle_heading(line, heading, sections_raw, residual)
+        return _handle_heading(line, heading, sections_raw, residual, markers=markers)
     _append(line, residual, current_lines)
     return current_lines, None
 
@@ -111,10 +120,12 @@ def _handle_heading(
     heading: tuple[int, str],
     sections_raw: list[tuple[str, list[Line]]],
     residual: list[Line],
+    *,
+    markers: tuple[str, ...] = MARKERS,
 ) -> tuple[list[Line] | None, tuple[str, int] | None]:
     """Start a marker section or resume the residual at a heading."""
     level, text = heading
-    marker = _marker_for(text) if level == 3 else None
+    marker = _marker_for(text, markers=markers) if level == 3 else None
     if marker is None:
         residual.append(line)
         return None, None
@@ -126,12 +137,19 @@ def _handle_heading(
 
 
 def _finish(
-    sections_raw: list[tuple[str, list[Line]]], residual: list[Line]
+    sections_raw: list[tuple[str, list[Line]]],
+    residual: list[Line],
+    *,
+    strip_marker_heading: bool = False,
 ) -> NoteSections:
     """Group section texts by marker and build the result."""
     grouped: dict[str, list[str]] = {marker: [] for marker in MARKERS}
     for marker, section_lines in sections_raw:
-        grouped[marker].append(_section_text(section_lines))
+        section_text = _section_text(
+            section_lines, strip_marker_heading=strip_marker_heading
+        )
+        if section_text:
+            grouped.setdefault(marker, []).append(section_text)
     return NoteSections(
         lista_de_problemas="\n\n".join(grouped[MARKER_LISTA_DE_PROBLEMAS]),
         exames="\n\n".join(grouped[MARKER_EXAMES]),
@@ -140,9 +158,11 @@ def _finish(
     )
 
 
-def _section_text(lines: list[Line]) -> str:
+def _section_text(lines: list[Line], *, strip_marker_heading: bool = False) -> str:
     """Return the heading line plus the blank-edge-trimmed body."""
     body = _trim_blank_edges(lines[1:])
+    if strip_marker_heading:
+        return _render(body)
     return _render([lines[0], *body])
 
 
@@ -184,10 +204,10 @@ def _heading(text: str) -> tuple[int, str] | None:
     return len(match.group(1)), match.group(2) or ""
 
 
-def _marker_for(text: str) -> str | None:
+def _marker_for(text: str, markers: tuple[str, ...] = MARKERS) -> str | None:
     """Return the marker field a heading text starts with, else None."""
     folded = text.casefold()
-    for marker in MARKERS:
+    for marker in markers:
         if folded == marker:
             return marker
         if folded.startswith(marker) and folded[len(marker)] in " \t:":

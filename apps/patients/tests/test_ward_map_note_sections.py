@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from django.test import SimpleTestCase
 
-from apps.patients.services.ward_map_note_sections import split_note_sections
+from apps.patients.services.ward_map_note_sections import (
+    MARKER_CONDUTA,
+    MARKER_EXAMES,
+    MARKER_LISTA_DE_PROBLEMAS,
+    split_note_sections,
+)
 
 
 class SplitNoteSectionsTests(SimpleTestCase):
@@ -264,4 +269,61 @@ class SplitNoteSectionsTests(SimpleTestCase):
         content = "```\r\n### Exames\r\n```\r\nText"
         sections = split_note_sections(content)
         self.assertEqual(sections.exames, "")
+        self.assertEqual(sections.evolucao, content)
+
+    def test_custom_markers_leave_excluded_marker_in_residual(self) -> None:
+        content = (
+            "Preamble.\n\n"
+            "### Lista de Problemas\nProblem A\n\n"
+            "### Exames\nHemograma\n\n"
+            "### Conduta\nManter dieta"
+        )
+        sections = split_note_sections(
+            content, markers=(MARKER_LISTA_DE_PROBLEMAS, MARKER_EXAMES)
+        )
+        self.assertEqual(
+            sections.lista_de_problemas, "### Lista de Problemas\nProblem A"
+        )
+        self.assertEqual(sections.exames, "### Exames\nHemograma")
+        self.assertEqual(sections.conduta, "")
+        self.assertEqual(sections.evolucao, "Preamble.\n### Conduta\nManter dieta")
+
+    def test_strip_marker_heading_omits_heading_line(self) -> None:
+        content = (
+            "Preamble.\n\n"
+            "### Lista de Problemas\n\nProblem A\n\n"
+            "### Exames\nHemograma\n\n"
+            "### Conduta\nManter dieta"
+        )
+        sections = split_note_sections(
+            content,
+            markers=(MARKER_LISTA_DE_PROBLEMAS, MARKER_EXAMES, MARKER_CONDUTA),
+            strip_marker_heading=True,
+        )
+        self.assertEqual(sections.lista_de_problemas, "Problem A")
+        self.assertEqual(sections.exames, "Hemograma")
+        self.assertEqual(sections.conduta, "Manter dieta")
+        self.assertEqual(sections.evolucao, "Preamble.")
+
+    def test_strip_marker_heading_empty_body_yields_empty_string(self) -> None:
+        content = "### Lista de Problemas\n\n   \n\n### Exames\nHemograma"
+        sections = split_note_sections(content, strip_marker_heading=True)
+        self.assertEqual(sections.lista_de_problemas, "")
+        self.assertEqual(sections.exames, "Hemograma")
+
+    def test_strip_marker_heading_skips_empty_repeated_section(self) -> None:
+        content = "### Exames\n\n### Exames\nHemograma"
+        sections = split_note_sections(content, strip_marker_heading=True)
+        self.assertEqual(sections.exames, "Hemograma")
+
+    def test_custom_markers_no_match_returns_verbatim_evolucao(self) -> None:
+        content = "  Evolução\r\n### Conduta\r\nManter"
+        sections = split_note_sections(
+            content,
+            markers=(MARKER_LISTA_DE_PROBLEMAS, MARKER_EXAMES),
+            strip_marker_heading=True,
+        )
+        self.assertEqual(sections.lista_de_problemas, "")
+        self.assertEqual(sections.exames, "")
+        self.assertEqual(sections.conduta, "")
         self.assertEqual(sections.evolucao, content)
