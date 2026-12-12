@@ -29,9 +29,7 @@ class AllowedTagQuerySet(SoftDeleteQuerySet):
 
     def delete(self) -> int:
         """Soft-delete catalogue rows into the canonical archived state."""
-        return self.update(
-            is_deleted=True, is_active=False, deleted_at=timezone.now()
-        )
+        return self.update(is_deleted=True, is_active=False, deleted_at=timezone.now())
 
 
 class AllowedTagManager(SoftDeleteManager):
@@ -185,15 +183,12 @@ class AllowedTag(SoftDeleteModel):
         constraints: ClassVar[list[models.BaseConstraint]] = [
             models.CheckConstraint(
                 condition=(
-                    models.Q(visibility="public")
-                    | models.Q(specialty__isnull=False)
+                    models.Q(visibility="public") | models.Q(specialty__isnull=False)
                 ),
                 name="patients_allowedtag_restricted_requires_specialty",
             ),
             models.CheckConstraint(
-                condition=(
-                    models.Q(is_deleted=False) | models.Q(is_active=False)
-                ),
+                condition=(models.Q(is_deleted=False) | models.Q(is_active=False)),
                 name="patients_allowedtag_archived_requires_inactive",
             ),
             models.UniqueConstraint(
@@ -211,7 +206,6 @@ class AllowedTag(SoftDeleteModel):
 
     objects = AllowedTagManager()
     all_objects = AllowedTagAllObjectsManager()
-
 
     def __str__(self) -> str:
         return self.display_name
@@ -242,10 +236,7 @@ class AllowedTag(SoftDeleteModel):
     def _clean_responsibility(self) -> None:
         if self.responsible_user_id is None:
             return
-        if (
-            self.visibility != self.Visibility.RESTRICTED
-            or self.specialty_id is None
-        ):
+        if self.visibility != self.Visibility.RESTRICTED or self.specialty_id is None:
             raise ValidationError(
                 {
                     "responsible_user": (
@@ -258,16 +249,9 @@ class AllowedTag(SoftDeleteModel):
     def _clean_classification(self) -> None:
         if not (self.name or "").strip():
             raise ValidationError({"name": "A tag name is required."})
-        if (
-            self.visibility == self.Visibility.RESTRICTED
-            and self.specialty_id is None
-        ):
+        if self.visibility == self.Visibility.RESTRICTED and self.specialty_id is None:
             raise ValidationError(
-                {
-                    "specialty": (
-                        "Restricted tags require exactly one specialty team."
-                    )
-                }
+                {"specialty": ("Restricted tags require exactly one specialty team.")}
             )
 
     def _clean_reserved_name(self) -> None:
@@ -472,7 +456,6 @@ class AllowedTagTransition(models.Model):
         )
 
 
-
 class Tag(models.Model):
     """Model representing a tag instance assigned to a patient"""
 
@@ -670,7 +653,10 @@ class PatientRecordNumber(models.Model):
     )
     invalidated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
         verbose_name="Invalidada por",
     )
     invalidation_reason = models.TextField(
@@ -723,8 +709,7 @@ class PatientRecordNumber(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(invalidated_at__isnull=True)
-                    | models.Q(is_current=False)
+                    models.Q(invalidated_at__isnull=True) | models.Q(is_current=False)
                 ),
                 name="patientrecordnumber_not_current_when_invalidated",
             ),
@@ -762,13 +747,17 @@ class PatientRecordNumber(models.Model):
             bool(self.invalidation_reason),
         ]
         if any(present) and not all(present):
+            raise ValidationError("Invalidação exige data, ator e motivo coerentes.")
+        if all(present) and not trim_record_identity_whitespace(
+            self.invalidation_reason
+        ):
             raise ValidationError(
-                "Invalidação exige data, ator e motivo coerentes."
+                {"invalidation_reason": "Motivo da invalidação é obrigatório."}
             )
-        if all(present) and not trim_record_identity_whitespace(self.invalidation_reason):
-            raise ValidationError({"invalidation_reason": "Motivo da invalidação é obrigatório."})
         if self.invalidated_at is not None and self.is_current:
-            raise ValidationError({"is_current": "Atribuição invalidada não pode ser atual."})
+            raise ValidationError(
+                {"is_current": "Atribuição invalidada não pode ser atual."}
+            )
         # Validate effective date
         if self.effective_date and self.effective_date > timezone.now():
             raise ValidationError(
@@ -912,6 +901,14 @@ class PatientAdmission(models.Model):
         on_delete=models.PROTECT,
         related_name="updated_admissions",
         verbose_name="Atualizado por",
+    )
+    discharged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="discharged_admissions",
+        verbose_name="Alta registrada por",
     )
 
     class Meta:
@@ -1059,6 +1056,7 @@ class PatientAdmission(models.Model):
         self.discharge_type = discharge_type
         self.final_bed = kwargs.get("final_bed", self.initial_bed)
         self.discharge_diagnosis = kwargs.get("discharge_diagnosis", "")
+        self.discharged_by = user
         self.updated_by = user
 
         # save() will trigger duration calculation and status update
@@ -1079,6 +1077,7 @@ class PatientAdmission(models.Model):
         self.stay_duration_hours = None
         self.stay_duration_days = None
         self.is_active = True
+        self.discharged_by = None
         self.updated_by = user
         self.save()
 
@@ -1372,7 +1371,12 @@ class Patient(SoftDeleteModel):
         )
 
     def update_current_record_number(
-        self, record_number, user, reason="", effective_date=None, trusted_internal=False
+        self,
+        record_number,
+        user,
+        reason="",
+        effective_date=None,
+        trusted_internal=False,
     ):
         """Atomically replace the current record, preserving the old on failure.
 
@@ -1524,6 +1528,7 @@ class Patient(SoftDeleteModel):
             "final_bed", current_admission.initial_bed
         )
         current_admission.discharge_diagnosis = kwargs.get("discharge_diagnosis", "")
+        current_admission.discharged_by = user
         current_admission.updated_by = user
         current_admission.save()  # This will trigger duration calculation and is_active=False
         logger.info(

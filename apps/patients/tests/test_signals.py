@@ -342,3 +342,170 @@ class SignalTests(TestCase):
         # Patient denormalization updated
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.current_record_number, "REC001_UPDATED")
+
+    def test_discharge_event_attributed_to_discharge_author(self):
+        """DischargeEvent.created_by credits the user who discharged the patient."""
+        discharging_doctor = create_navigation_user(
+            username="discharging_doc",
+            email="discharging@example.com",
+            password="testpassword",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+        )
+
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now(),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=discharging_doctor,
+        )
+
+        admission.refresh_from_db()
+        admission_event = AdmissionEvent.objects.get(admission=admission)
+        discharge_event = DischargeEvent.objects.get(admission=admission)
+
+        self.assertEqual(admission.created_by, self.user)
+        self.assertEqual(admission.discharged_by, discharging_doctor)
+        self.assertEqual(admission_event.created_by, self.user)
+        self.assertEqual(discharge_event.created_by, discharging_doctor)
+        self.assertEqual(discharge_event.updated_by, discharging_doctor)
+
+    def test_discharge_event_fallback_to_updated_by_when_discharged_by_is_none(self):
+        """Direct discharge saves without discharged_by fall back to updated_by."""
+        discharging_doctor = create_navigation_user(
+            username="fallback_doc",
+            email="fallback@example.com",
+            password="testpassword",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            created_by=self.user,
+            updated_by=self.user,
+        )
+
+        admission.discharge_datetime = timezone.now()
+        admission.discharge_type = PatientAdmission.DischargeType.MEDICAL
+        admission.updated_by = discharging_doctor
+        admission.save()
+
+        discharge_event = DischargeEvent.objects.get(admission=admission)
+        self.assertIsNone(admission.discharged_by)
+        self.assertEqual(discharge_event.created_by, discharging_doctor)
+
+    def test_discharge_event_preserves_created_by_on_subsequent_edit(self):
+        """Editing discharge data updates updated_by while preserving created_by."""
+        discharging_doctor = create_navigation_user(
+            username="orig_discharger",
+            email="orig_discharger@example.com",
+            password="testpassword",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        editor_doctor = create_navigation_user(
+            username="editor_doc",
+            email="editor@example.com",
+            password="testpassword",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+        )
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now() - timedelta(hours=2),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=discharging_doctor,
+        )
+
+        admission.refresh_from_db()
+        admission.discharge_diagnosis = "Diagnóstico revisado"
+        admission.updated_by = editor_doctor
+        admission.save()
+
+        admission.refresh_from_db()
+        discharge_event = DischargeEvent.objects.get(admission=admission)
+        self.assertEqual(admission.discharged_by, discharging_doctor)
+        self.assertEqual(discharge_event.created_by, discharging_doctor)
+        self.assertEqual(discharge_event.updated_by, editor_doctor)
+
+    def test_discharge_cancel_and_redischarge_attributes_new_author(self):
+        """Re-discharging after cancellation credits the new discharging user."""
+        first_discharger = create_navigation_user(
+            username="first_discharger",
+            email="first_discharger@example.com",
+            password="testpassword",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        second_discharger = create_navigation_user(
+            username="second_discharger",
+            email="second_discharger@example.com",
+            password="testpassword",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+        )
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now() - timedelta(hours=4),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=first_discharger,
+        )
+
+        admission.refresh_from_db()
+        admission.cancel_discharge(self.user)
+        admission.refresh_from_db()
+        self.assertIsNone(admission.discharged_by)
+        self.assertFalse(DischargeEvent.objects.filter(admission=admission).exists())
+
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now(),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=second_discharger,
+        )
+
+        admission.refresh_from_db()
+        discharge_event = DischargeEvent.objects.get(admission=admission)
+        self.assertEqual(admission.discharged_by, second_discharger)
+        self.assertEqual(discharge_event.created_by, second_discharger)
+        self.assertEqual(discharge_event.updated_by, second_discharger)
+
+    def test_legacy_discharge_event_not_retroactively_altered(self):
+        """Existing DischargeEvent keeps its created_by when admission has no discharged_by."""
+        editor_doctor = create_navigation_user(
+            username="legacy_editor",
+            email="legacy_editor@example.com",
+            password="testpassword",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=5),
+            discharge_datetime=timezone.now() - timedelta(days=1),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            created_by=self.user,
+            updated_by=self.user,
+        )
+        discharge_event = DischargeEvent.objects.get(admission=admission)
+        self.assertIsNone(admission.discharged_by)
+        self.assertEqual(discharge_event.created_by, self.user)
+
+        admission.discharge_diagnosis = "Nota adicional"
+        admission.updated_by = editor_doctor
+        admission.save()
+
+        admission.refresh_from_db()
+        discharge_event.refresh_from_db()
+        self.assertIsNone(admission.discharged_by)
+        self.assertEqual(discharge_event.created_by, self.user)
+        self.assertEqual(discharge_event.updated_by, editor_doctor)

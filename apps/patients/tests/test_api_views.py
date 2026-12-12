@@ -1,12 +1,14 @@
 from datetime import timedelta
 
+from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
-from django.test import Client, TestCase
+from django.test import Client, RequestFactory, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.tests.helpers import create_navigation_user
 
+from ..admin import PatientAdmissionAdmin
 from ..models import Patient, PatientAdmission, PatientRecordNumber
 
 User = get_user_model()
@@ -255,6 +257,116 @@ class PatientAPITests(TestCase):
 
         self.assertEqual(data["discharge_type"], "medical")
         self.assertEqual(data["stay_duration_days"], 4)
+        self.assertIn("discharged_by", data)
+        self.assertIsNone(data["discharged_by"])
+
+    def test_admission_detail_discharged_with_author(self):
+        """Test admission detail API formats discharged_by full name and username fallback."""
+        doctor_named = create_navigation_user(
+            username="dr_named",
+            email="dr_named@example.com",
+            password="testpass123",
+            first_name="Maria",
+            last_name="Silva",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        doctor_username_only = create_navigation_user(
+            username="dr_username",
+            email="dr_username@example.com",
+            password="testpass123",
+            first_name="",
+            last_name="",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        admission_named = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=5),
+            admission_type="emergency",
+            initial_bed="A101",
+            discharge_datetime=timezone.now() - timedelta(days=2),
+            discharge_type="medical",
+            final_bed="A101",
+            created_by=self.user,
+            updated_by=self.user,
+            discharged_by=doctor_named,
+        )
+        admission_username = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=10),
+            admission_type="emergency",
+            initial_bed="A102",
+            discharge_datetime=timezone.now() - timedelta(days=7),
+            discharge_type="medical",
+            final_bed="A102",
+            created_by=self.user,
+            updated_by=self.user,
+            discharged_by=doctor_username_only,
+        )
+
+        resp_named = self.client.get(
+            reverse(
+                "patients:api_admission_detail",
+                kwargs={"admission_id": admission_named.pk},
+            )
+        )
+        self.assertEqual(resp_named.status_code, 200)
+        self.assertEqual(resp_named.json()["discharged_by"], "Maria Silva")
+
+        resp_username = self.client.get(
+            reverse(
+                "patients:api_admission_detail",
+                kwargs={"admission_id": admission_username.pk},
+            )
+        )
+        self.assertEqual(resp_username.status_code, 200)
+        self.assertEqual(resp_username.json()["discharged_by"], "dr_username")
+
+    def test_patient_admissions_api_discharged_author_and_legacy_none(self):
+        """Test patient admissions API includes discharged_by with None tolerance."""
+        doctor = create_navigation_user(
+            username="dr_alta",
+            email="dr_alta@example.com",
+            password="testpass123",
+            first_name="Carlos",
+            last_name="Souza",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=3),
+            admission_type="emergency",
+            initial_bed="A101",
+            discharge_datetime=timezone.now() - timedelta(days=1),
+            discharge_type="medical",
+            final_bed="A101",
+            created_by=self.user,
+            updated_by=self.user,
+            discharged_by=doctor,
+        )
+        PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=10),
+            admission_type="scheduled",
+            initial_bed="B102",
+            discharge_datetime=timezone.now() - timedelta(days=8),
+            discharge_type="medical",
+            final_bed="B102",
+            created_by=self.user,
+            updated_by=self.user,
+            discharged_by=None,
+        )
+
+        url = reverse(
+            "patients:api_patient_admissions", kwargs={"patient_id": self.patient.pk}
+        )
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        admissions = response.json()["admissions"]
+        self.assertEqual(len(admissions), 2)
+        self.assertEqual(admissions[0]["discharged_by"], "Carlos Souza")
+        self.assertIn("discharged_by", admissions[1])
+        self.assertIsNone(admissions[1]["discharged_by"])
 
     def test_patient_search_pagination(self):
         """Test patient search API pagination"""
@@ -311,3 +423,148 @@ class PatientAPITests(TestCase):
         data = response.json()
         self.assertEqual(data["results"], [])
         self.assertEqual(data["total"], 0)
+
+
+class PatientAdmissionAdminTests(TestCase):
+    def setUp(self):
+        self.admin_user = create_navigation_user(
+            username="admin_user",
+            email="admin@example.com",
+            password="testpass123",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        self.other_doctor = create_navigation_user(
+            username="other_doc",
+            email="other@example.com",
+            password="testpass123",
+            profession_type=User.MEDICAL_DOCTOR,
+        )
+        self.patient = Patient.objects.create(
+            name="Admin Test Patient",
+            birthday=timezone.now().date() - timedelta(days=365 * 40),
+            gender=Patient.GenderChoices.FEMALE,
+            created_by=self.admin_user,
+            updated_by=self.admin_user,
+        )
+        self.model_admin = PatientAdmissionAdmin(PatientAdmission, AdminSite())
+        self.factory = RequestFactory()
+
+    def _make_request(self, user):
+        request = self.factory.post("/admin/patients/patientadmission/")
+        request.user = user
+        return request
+
+    def test_fieldsets_expose_discharged_by(self):
+        fieldset_fields = {
+            field
+            for _title, options in self.model_admin.fieldsets
+            for field in options["fields"]
+        }
+        self.assertIn("discharged_by", fieldset_fields)
+
+    def test_save_model_assigns_request_user_on_discharge_transition(self):
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type="emergency",
+            initial_bed="A101",
+            created_by=self.other_doctor,
+            updated_by=self.other_doctor,
+        )
+        admission.discharge_datetime = timezone.now()
+        admission.discharge_type = "medical"
+        admission.final_bed = "A101"
+
+        self.model_admin.save_model(
+            self._make_request(self.admin_user), admission, form=None, change=True
+        )
+        admission.refresh_from_db()
+
+        self.assertEqual(admission.discharged_by, self.admin_user)
+        self.assertEqual(admission.updated_by, self.admin_user)
+
+    def test_save_model_preserves_explicit_discharged_by_on_discharge_transition(self):
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type="emergency",
+            initial_bed="A101",
+            created_by=self.admin_user,
+            updated_by=self.admin_user,
+        )
+        admission.discharge_datetime = timezone.now()
+        admission.discharge_type = "medical"
+        admission.final_bed = "A101"
+        admission.discharged_by = self.other_doctor
+
+        self.model_admin.save_model(
+            self._make_request(self.admin_user), admission, form=None, change=True
+        )
+        admission.refresh_from_db()
+
+        self.assertEqual(admission.discharged_by, self.other_doctor)
+
+    def test_save_model_clears_discharged_by_when_discharge_datetime_removed(self):
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=3),
+            admission_type="emergency",
+            initial_bed="A101",
+            discharge_datetime=timezone.now() - timedelta(days=1),
+            discharge_type="medical",
+            final_bed="A101",
+            created_by=self.other_doctor,
+            updated_by=self.other_doctor,
+            discharged_by=self.other_doctor,
+        )
+        admission.discharge_datetime = None
+        admission.discharge_type = ""
+        admission.final_bed = ""
+
+        self.model_admin.save_model(
+            self._make_request(self.admin_user), admission, form=None, change=True
+        )
+        admission.refresh_from_db()
+
+        self.assertIsNone(admission.discharged_by)
+
+    def test_save_model_does_not_overwrite_legacy_none_on_later_edit(self):
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=3),
+            admission_type="emergency",
+            initial_bed="A101",
+            discharge_datetime=timezone.now() - timedelta(days=1),
+            discharge_type="medical",
+            final_bed="A101",
+            created_by=self.other_doctor,
+            updated_by=self.other_doctor,
+            discharged_by=None,
+        )
+        admission.discharge_diagnosis = "Updated diagnosis"
+
+        self.model_admin.save_model(
+            self._make_request(self.admin_user), admission, form=None, change=True
+        )
+        admission.refresh_from_db()
+
+        self.assertIsNone(admission.discharged_by)
+
+    def test_save_model_on_create_with_discharge_sets_request_user(self):
+        admission = PatientAdmission(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type="emergency",
+            initial_bed="A101",
+            discharge_datetime=timezone.now() - timedelta(days=1),
+            discharge_type="medical",
+            final_bed="A101",
+        )
+
+        self.model_admin.save_model(
+            self._make_request(self.admin_user), admission, form=None, change=False
+        )
+        admission.refresh_from_db()
+
+        self.assertEqual(admission.created_by, self.admin_user)
+        self.assertEqual(admission.discharged_by, self.admin_user)

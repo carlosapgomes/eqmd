@@ -339,7 +339,9 @@ class PatientDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView)
             .select_related("created_by")
             .order_by("-created_at")[:3]
         )
-        tag_audit_presentation.attach_tag_audit_presentations(recent_events, viewer=self.request.user)
+        tag_audit_presentation.attach_tag_audit_presentations(
+            recent_events, viewer=self.request.user
+        )
         context["recent_events"] = recent_events
 
         # Add events count
@@ -983,6 +985,24 @@ class PatientRecordNumbersAPIView(LoginRequiredMixin, View):
         return JsonResponse(data)
 
 
+def _serialize_admission_discharge(admission):
+    """Serialize discharge fields for admission API payloads."""
+    return {
+        "discharge_datetime": admission.discharge_datetime.isoformat(),
+        "discharge_type": admission.discharge_type,
+        "discharge_type_display": admission.get_discharge_type_display(),
+        "final_bed": admission.final_bed,
+        "discharge_diagnosis": admission.discharge_diagnosis,
+        "discharged_by": (
+            admission.discharged_by.get_full_name() or admission.discharged_by.username
+        )
+        if admission.discharged_by
+        else None,
+        "stay_duration_days": admission.stay_duration_days,
+        "stay_duration_hours": admission.stay_duration_hours,
+    }
+
+
 class PatientAdmissionsAPIView(LoginRequiredMixin, View):
     """API view for patient admissions"""
 
@@ -993,7 +1013,9 @@ class PatientAdmissionsAPIView(LoginRequiredMixin, View):
         if not request.user.has_perm("patients.view_patientadmission"):
             return JsonResponse({"error": "Permission denied"}, status=403)
 
-        admissions = patient.admissions.all().order_by("-admission_datetime")
+        admissions = patient.admissions.select_related(
+            "created_by", "discharged_by"
+        ).order_by("-admission_datetime")
 
         data = {
             "patient_id": str(patient.pk),
@@ -1023,17 +1045,7 @@ class PatientAdmissionsAPIView(LoginRequiredMixin, View):
             }
 
             if admission.discharge_datetime:
-                admission_data.update(
-                    {
-                        "discharge_datetime": admission.discharge_datetime.isoformat(),
-                        "discharge_type": admission.discharge_type,
-                        "discharge_type_display": admission.get_discharge_type_display(),
-                        "final_bed": admission.final_bed,
-                        "discharge_diagnosis": admission.discharge_diagnosis,
-                        "stay_duration_days": admission.stay_duration_days,
-                        "stay_duration_hours": admission.stay_duration_hours,
-                    }
-                )
+                admission_data.update(_serialize_admission_discharge(admission))
             else:
                 # Calculate current duration for active admission
                 current_duration = admission.calculate_current_duration()
@@ -1115,7 +1127,10 @@ class AdmissionDetailAPIView(LoginRequiredMixin, View):
     """API view for admission details"""
 
     def get(self, request, admission_id):
-        admission = get_object_or_404(PatientAdmission, pk=admission_id)
+        admission = get_object_or_404(
+            PatientAdmission.objects.select_related("patient", "discharged_by"),
+            pk=admission_id,
+        )
 
         # Check permissions
         if not request.user.has_perm("patients.view_patientadmission"):
@@ -1136,17 +1151,7 @@ class AdmissionDetailAPIView(LoginRequiredMixin, View):
         }
 
         if admission.discharge_datetime:
-            data.update(
-                {
-                    "discharge_datetime": admission.discharge_datetime.isoformat(),
-                    "discharge_type": admission.discharge_type,
-                    "discharge_type_display": admission.get_discharge_type_display(),
-                    "final_bed": admission.final_bed,
-                    "discharge_diagnosis": admission.discharge_diagnosis,
-                    "stay_duration_days": admission.stay_duration_days,
-                    "stay_duration_hours": admission.stay_duration_hours,
-                }
-            )
+            data.update(_serialize_admission_discharge(admission))
         else:
             current_duration = admission.calculate_current_duration()
             if current_duration:
@@ -1519,9 +1524,7 @@ class SetOutpatientView(PatientStatusChangeView):
 # Tag Management Views
 
 
-def _patient_tags_payload(
-    actor: Any, patient: Patient
-) -> list[dict[str, object]]:
+def _patient_tags_payload(actor: Any, patient: Patient) -> list[dict[str, object]]:
     """Serialize the caller's requester-visible associations for the tag views.
 
     Hidden associations are dropped before serialization: the AJAX responses

@@ -311,3 +311,99 @@ class PatientBusinessLogicTests(TestCase):
         # Check denormalized field
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.total_inpatient_days, 5)
+
+    def test_discharge_patient_sets_discharged_by_preserving_created_by(self):
+        """discharge_patient records discharged_by without overwriting created_by."""
+        discharging_doctor = User.objects.create_user(
+            username="discharging_doc_bl",
+            email="discharging_bl@example.com",
+            password_change_required=False,
+            terms_accepted=True,
+        )
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+        )
+
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now(),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=discharging_doctor,
+        )
+
+        admission.refresh_from_db()
+        self.assertEqual(admission.created_by, self.user)
+        self.assertEqual(admission.discharged_by, discharging_doctor)
+        self.assertEqual(admission.updated_by, discharging_doctor)
+
+    def test_update_discharge_info_sets_discharged_by_preserving_created_by(self):
+        """update_discharge_info records discharged_by without overwriting created_by."""
+        discharging_doctor = User.objects.create_user(
+            username="update_discharge_doc",
+            email="update_discharge@example.com",
+            password_change_required=False,
+            terms_accepted=True,
+        )
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+        )
+
+        admission.update_discharge_info(
+            discharge_datetime=timezone.now(),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=discharging_doctor,
+        )
+
+        admission.refresh_from_db()
+        self.assertEqual(admission.created_by, self.user)
+        self.assertEqual(admission.discharged_by, discharging_doctor)
+        self.assertEqual(admission.updated_by, discharging_doctor)
+
+    def test_cancel_discharge_clears_discharged_by_and_redischarge_sets_new_author(
+        self,
+    ):
+        """cancel_discharge clears discharged_by so re-discharge records the new executor."""
+        first_discharger = User.objects.create_user(
+            username="first_discharger_bl",
+            email="first_bl@example.com",
+            password_change_required=False,
+            terms_accepted=True,
+        )
+        second_discharger = User.objects.create_user(
+            username="second_discharger_bl",
+            email="second_bl@example.com",
+            password_change_required=False,
+            terms_accepted=True,
+        )
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+        )
+
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now() - timedelta(hours=3),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=first_discharger,
+        )
+        admission.refresh_from_db()
+        self.assertEqual(admission.discharged_by, first_discharger)
+
+        admission.cancel_discharge(self.user)
+        admission.refresh_from_db()
+        self.assertIsNone(admission.discharged_by)
+
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now(),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=second_discharger,
+        )
+        admission.refresh_from_db()
+        self.assertEqual(admission.discharged_by, second_discharger)
+        self.assertEqual(admission.created_by, self.user)

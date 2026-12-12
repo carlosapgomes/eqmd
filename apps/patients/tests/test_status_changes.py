@@ -282,6 +282,155 @@ class StatusChangeViewTests(TestCase):
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.status, Patient.Status.OUTPATIENT)
 
+    def test_discharge_patient_view_credits_discharge_author_on_timeline(self):
+        """Discharge by User B after admission by User A credits User B on timeline card."""
+        admitting_doctor = User.objects.create_user(
+            username="admitting_doc",
+            email="admitting@example.com",
+            password="testpassword",
+            first_name="Joao",
+            last_name="Admissor",
+            profession_type=0,
+            terms_accepted=True,
+            password_change_required=False,
+        )
+        discharging_doctor = User.objects.create_user(
+            username="discharging_doc_view",
+            email="discharging_view@example.com",
+            password="testpassword",
+            first_name="Maria",
+            last_name="Alta",
+            profession_type=0,
+            terms_accepted=True,
+            password_change_required=False,
+        )
+
+        self.patient.status = Patient.Status.INPATIENT
+        self.patient.ward = self.ward
+        self.patient.bed = "A101"
+        self.patient.save()
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(days=1),
+            admission_type=PatientAdmission.AdmissionType.SCHEDULED,
+            initial_bed="A101",
+            ward=self.ward,
+            admission_diagnosis="Test diagnosis",
+            created_by=admitting_doctor,
+            updated_by=admitting_doctor,
+        )
+
+        self.client.login(username="discharging_doc_view", password="testpassword")
+        url = reverse("apps.patients:discharge_patient", kwargs={"pk": self.patient.pk})
+        response = self.client.post(
+            url,
+            {
+                "discharge_datetime": timezone.localtime(timezone.now()).strftime(
+                    "%Y-%m-%dT%H:%M"
+                ),
+                "discharge_type": PatientAdmission.DischargeType.MEDICAL,
+                "discharge_reason": "Patient recovered fully",
+                "reason": "Medical discharge",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        admission.refresh_from_db()
+        discharge_event = DischargeEvent.objects.get(admission=admission)
+        self.assertEqual(admission.created_by, admitting_doctor)
+        self.assertEqual(admission.discharged_by, discharging_doctor)
+        self.assertEqual(discharge_event.created_by, discharging_doctor)
+
+        timeline_url = reverse(
+            "apps.patients:patient_events_timeline",
+            kwargs={"patient_id": self.patient.pk},
+        )
+        timeline_response = self.client.get(timeline_url)
+        self.assertEqual(timeline_response.status_code, 200)
+        html = timeline_response.content.decode()
+
+        event_marker = f'id="event-{discharge_event.pk}-title"'
+        event_marker_idx = html.find(event_marker)
+        self.assertNotEqual(event_marker_idx, -1)
+        card_start = html.rfind("<article", 0, event_marker_idx)
+        card_end = html.find("</article>", event_marker_idx)
+        self.assertNotEqual(card_start, -1)
+        self.assertNotEqual(card_end, -1)
+        discharge_card_html = html[card_start:card_end]
+
+        self.assertIn("Alta Hospitalar", discharge_card_html)
+        self.assertIn("Criado por", discharge_card_html)
+        self.assertIn("Maria Alta", discharge_card_html)
+        self.assertNotIn("Joao Admissor", discharge_card_html)
+
+    def test_edit_discharge_data_preserves_discharged_by_and_event_creator(self):
+        """Editing discharge data via edit_discharge_data preserves original discharge author."""
+        admitting_doctor = User.objects.create_user(
+            username="admitting_edit_doc",
+            email="admitting_edit@example.com",
+            password="testpassword",
+            profession_type=0,
+            terms_accepted=True,
+            password_change_required=False,
+        )
+        discharging_doctor = User.objects.create_user(
+            username="discharging_edit_doc",
+            email="discharging_edit@example.com",
+            password="testpassword",
+            profession_type=0,
+            terms_accepted=True,
+            password_change_required=False,
+        )
+        editor_doctor = User.objects.create_user(
+            username="editor_edit_doc",
+            email="editor_edit@example.com",
+            password="testpassword",
+            profession_type=0,
+            terms_accepted=True,
+            password_change_required=False,
+        )
+
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=admitting_doctor,
+            initial_bed="A101",
+            ward=self.ward,
+        )
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now() - timedelta(hours=2),
+            discharge_type=PatientAdmission.DischargeType.MEDICAL,
+            user=discharging_doctor,
+        )
+
+        admission.refresh_from_db()
+        self.client.login(username="editor_edit_doc", password="testpassword")
+        edit_url = reverse(
+            "apps.patients:edit_discharge_data",
+            kwargs={"patient_id": self.patient.pk, "admission_id": admission.pk},
+        )
+        local_discharge_dt = timezone.localtime(admission.discharge_datetime).strftime(
+            "%Y-%m-%dT%H:%M"
+        )
+        response = self.client.post(
+            edit_url,
+            {
+                "discharge_datetime": local_discharge_dt,
+                "discharge_type": PatientAdmission.DischargeType.MEDICAL,
+                "final_bed": "A102",
+                "discharge_diagnosis": "Diagnóstico atualizado na revisão",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        admission.refresh_from_db()
+        discharge_event = DischargeEvent.objects.get(admission=admission)
+        self.assertEqual(admission.created_by, admitting_doctor)
+        self.assertEqual(admission.discharged_by, discharging_doctor)
+        self.assertEqual(admission.updated_by, editor_doctor)
+        self.assertEqual(discharge_event.created_by, discharging_doctor)
+        self.assertEqual(discharge_event.updated_by, editor_doctor)
+
 
 class StatusChangeEventTests(TestCase):
     @classmethod

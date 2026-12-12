@@ -98,22 +98,39 @@ def create_admission_discharge_events(sender, instance, created, **kwargs):
     # Handle discharge event
     if instance.discharge_datetime:
         logger.info("Signal: Creating/updating discharge event")
-        # Create or update discharge event
-        discharge_event, discharge_created = DischargeEvent.objects.get_or_create(
-            admission=instance,
-            defaults={
-                "patient": instance.patient,
-                "event_datetime": instance.discharge_datetime,
-                "description": f"Alta hospitalar - {instance.get_discharge_type_display()}",
-                "created_by": instance.created_by,
-                "updated_by": instance.updated_by,
-            },
+        discharge_author = instance.discharged_by or instance.updated_by
+        discharge_event = (
+            DischargeEvent.objects.all_with_deleted().filter(admission=instance).first()
         )
-        logger.info(
-            f"Signal: Discharge event - created={discharge_created}, ID={discharge_event.pk}"
-        )
-
-        if not discharge_created:
+        if discharge_event is None:
+            discharge_event = DischargeEvent.objects.create(
+                admission=instance,
+                patient=instance.patient,
+                event_datetime=instance.discharge_datetime,
+                description=f"Alta hospitalar - {instance.get_discharge_type_display()}",
+                created_by=discharge_author,
+                updated_by=instance.updated_by,
+            )
+            logger.info(
+                f"Signal: Discharge event - created=True, ID={discharge_event.pk}"
+            )
+        elif discharge_event.is_deleted:
+            # Restore cancelled discharge event in place for the new discharge
+            discharge_event.is_deleted = False
+            discharge_event.deleted_at = None
+            discharge_event.deleted_by = None
+            discharge_event.deletion_reason = ""
+            discharge_event.event_datetime = instance.discharge_datetime
+            discharge_event.description = (
+                f"Alta hospitalar - {instance.get_discharge_type_display()}"
+            )
+            discharge_event.created_by = discharge_author
+            discharge_event.updated_by = instance.updated_by
+            discharge_event.save()
+            logger.info(
+                f"Signal: Discharge event - restored=True, ID={discharge_event.pk}"
+            )
+        else:
             # Update existing discharge event
             discharge_event.event_datetime = instance.discharge_datetime
             discharge_event.description = (
