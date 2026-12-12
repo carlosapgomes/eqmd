@@ -28,6 +28,7 @@ from apps.labresults.services.bootstrap import bootstrap_patient_context
 from apps.labresults.services.client import HgproxyLaboratoryClient
 from apps.labresults.services.incremental import sync_patient_context_incremental
 from apps.labresults.services.selection import select_inpatient_contexts
+from apps.labresults.tests import browser_horizontal_fixture
 from apps.labresults.tests.browser_grouping_fixture import materialize_long_release
 from apps.labresults.tests.browser_settings import assert_browser_settings_safe
 from apps.labresults.tests.helpers import (
@@ -200,6 +201,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
         self._correction_applied = False
         self._command_applied = False
         self._long_applied = False
+        self._horizontal_applied = False
         handshake = {
             "run_id": run_id,
             "database": connection.settings_dict["NAME"],
@@ -404,8 +406,18 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
 
     def _poll_stage(self, sentinel_dir: str) -> None:
         stages = (
-            ("apply-correction", "correction-applied.json", "_correction_applied", self._apply_browser_correction),
-            ("run-command", "command-applied.json", "_command_applied", self._apply_browser_command),
+            (
+                "apply-correction",
+                "correction-applied.json",
+                "_correction_applied",
+                self._apply_browser_correction,
+            ),
+            (
+                "run-command",
+                "command-applied.json",
+                "_command_applied",
+                self._apply_browser_command,
+            ),
             (
                 "materialize-long-release",
                 "long-release.json",
@@ -413,6 +425,12 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
                 lambda out: materialize_long_release(self._context, self.patient, out),
             ),
         )
+        flag_path = os.path.join(sentinel_dir, "materialize-horizontal-releases")
+        if os.path.exists(flag_path) and not self._horizontal_applied:
+            done = os.path.join(sentinel_dir, "horizontal-releases.json")
+            materialize = browser_horizontal_fixture.materialize_horizontal_releases
+            materialize(self._context, self.patient, done)
+            self._horizontal_applied = True
         for flag_name, json_name, attr, handler in stages:
             flag_path = os.path.join(sentinel_dir, flag_name)
             if os.path.exists(flag_path) and not getattr(self, attr):

@@ -78,10 +78,17 @@ test("runtime and scenarios contain no destructive deletion or vacuous checks", 
     new URL("./laboratory_browser/runtime.mjs", import.meta.url), "utf8");
   assert.ok(!runtime.includes("rm -rf"), "runtime must not use rm -rf");
   assert.ok(!runtime.includes("rmSync"), "runtime must not use recursive rm");
+  const scenarioFiles = ["scenarios.mjs", "scenarios_collapse.mjs", "scenarios_horizontal.mjs"];
+  for (const file of scenarioFiles) {
+    const source = fs.readFileSync(
+      new URL(`./laboratory_browser/${file}`, import.meta.url), "utf8");
+    assert.ok(!source.includes("rm -rf"), `${file} must not use rm -rf`);
+    assert.ok(!source.includes("rmSync"), `${file} must not use recursive rm`);
+    assert.ok(!source.includes(">= 0"), `${file}: no vacuous script count check`);
+    assert.ok(!source.includes("|| bodyText.length"), `${file}: no vacuous toast check`);
+  }
   const scenarios = fs.readFileSync(
     new URL("./laboratory_browser/scenarios.mjs", import.meta.url), "utf8");
-  assert.ok(!scenarios.includes(">= 0"), "no vacuous script count check");
-  assert.ok(!scenarios.includes("|| bodyText.length"), "no vacuous toast check");
   assert.ok(scenarios.includes("Falha ao copiar"), "real failure feedback text");
   const fixture = fs.readFileSync(
     new URL("../../apps/labresults/tests/browser_fixture.py", import.meta.url), "utf8");
@@ -214,6 +221,78 @@ test("buildExpectedCopyText groups by clinical order including 0 and puts Outros
       "PCR: 3,2",
       "Zinco: 90",
     ].join("\n")
+  );
+});
+
+test("parseCliArgs accepts horizontal and refuses unknown scenarios", () => {
+  const horizontal = parseCliArgs([
+    "--scenario", "horizontal", "--run-id", RUN_ID, "--allow-owned-test-db", "1",
+  ]);
+  assert.deepEqual(horizontal, { runId: RUN_ID, scenario: "horizontal" });
+  assert.throws(() =>
+    parseCliArgs(["--scenario", "unknown-future", "--run-id", RUN_ID, "--allow-owned-test-db", "1"])
+  );
+});
+
+test("buildExpectedCopyText emits horizontal line when every item has a short name", () => {
+  const text = buildExpectedCopyText("29/11/2026 10:00", [
+    {
+      external_result_id: "2", name: "Hemoglobina", value: "9,8",
+      exam_short_name: "Hb", exam_group_label: "Hemograma",
+      exam_group_order: 0, exam_item_order: 1,
+    },
+    {
+      external_result_id: "1", name: "HEMÁCIAS", value: "3,35",
+      exam_short_name: "HEMÁCIAS", exam_group_label: "Hemograma",
+      exam_group_order: 0, exam_item_order: 0,
+    },
+    { external_result_id: "3", name: "PCR", value: "12", exam_short_name: "PCR" },
+  ]);
+  assert.equal(
+    text,
+    "Resultados laboratoriais — 29/11/2026 10:00\nHEMÁCIAS: 3,35; Hb: 9,8; PCR: 12;"
+  );
+});
+
+test("buildExpectedCopyText degrades to grouped when one item lacks a short name", () => {
+  const text = buildExpectedCopyText("29/11/2026 10:00", [
+    {
+      external_result_id: "1", name: "Hemoglobina", value: "9,8",
+      exam_short_name: "Hb", exam_group_label: "Hemograma",
+      exam_group_order: 0, exam_item_order: 1,
+    },
+    {
+      external_result_id: "2", name: "Sódio", value: "136",
+      exam_group_label: "Eletrólitos", exam_group_order: 2, exam_item_order: 1,
+    },
+  ]);
+  assert.equal(
+    text,
+    [
+      "Resultados laboratoriais — 29/11/2026 10:00",
+      "[Hemograma]",
+      "Hemoglobina: 9,8",
+      "[Eletrólitos]",
+      "Sódio: 136",
+    ].join("\n")
+  );
+});
+
+test("buildExpectedCopyText uses the name when the short name is blank or equals it", () => {
+  const text = buildExpectedCopyText("29/11/2026 10:00", [
+    {
+      external_result_id: "1", name: "Hemoglobina", value: "9,8",
+      exam_short_name: "   ", exam_group_label: "Hemograma",
+      exam_group_order: 0, exam_item_order: 1,
+    },
+    {
+      external_result_id: "2", name: "PCR", value: "12", exam_short_name: "PCR",
+      exam_group_label: "Hemograma", exam_group_order: 0, exam_item_order: 2,
+    },
+  ]);
+  assert.equal(
+    text,
+    "Resultados laboratoriais — 29/11/2026 10:00\nHemoglobina: 9,8; PCR: 12;"
   );
 });
 

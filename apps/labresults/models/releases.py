@@ -97,6 +97,9 @@ class LaboratoryResult(models.Model):
     exam_item_order: models.PositiveIntegerField = models.PositiveIntegerField(
         null=True, blank=True
     )
+    exam_short_name: models.CharField = models.CharField(
+        max_length=500, null=True, blank=True
+    )
     created_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
     updated_at: models.DateTimeField = models.DateTimeField(auto_now=True)
 

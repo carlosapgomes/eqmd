@@ -31,9 +31,9 @@ legacy type-4 events without the subclass render escaped, without links.
 <p class="mb-1">Importado automaticamente pelo sistema</p>
 {% if event.lab_collapsed %}
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
-    <span class="text-muted small">{{ event.lab_summary }}</span>
+    <span class="text-muted small{% if event.lab_horizontal %} lab-horizontal-summary{% endif %}">{{ event.lab_summary }}</span>
     <button type="button"
-            class="btn btn-outline-secondary btn-sm lab-collapse-toggle"
+            class="btn btn-outline-secondary btn-sm lab-collapse-toggle{% if event.lab_horizontal %} lab-horizontal-toggle{% endif %}"
             data-bs-toggle="collapse"
             data-bs-target="#lab-items-{{ event.pk }}"
             aria-expanded="false"
@@ -43,7 +43,10 @@ legacy type-4 events without the subclass render escaped, without links.
     </button>
 </div>
 {% endif %}
-<div{% if event.lab_collapsed %} class="collapse" id="lab-items-{{ event.pk }}"{% endif %}>
+<div{% if event.lab_collapsed %} class="collapse{% if event.lab_horizontal %} lab-horizontal-collapse{% endif %}" id="lab-items-{{ event.pk }}"{% endif %}>
+    {% if event.lab_horizontal %}
+    <p class="lab-horizontal-text" style="white-space: pre-wrap;">{{ event.lab_horizontal_text }}</p>
+    {% else %}
     {% for group in event.lab_groups %}
         {% if event.lab_groups|length > 1 %}
         <h4 class="h6 text-muted mt-2 mb-1">{{ group.label }}</h4>
@@ -54,6 +57,7 @@ legacy type-4 events without the subclass render escaped, without links.
             {% endfor %}
         </ul>
     {% endfor %}
+    {% endif %}
 </div>
 {% if event.lab_release.last_content_update_at %}
 <p class="mb-2">
@@ -86,5 +90,12 @@ legacy type-4 events without the subclass render escaped, without links.
 .lab-collapse-toggle[aria-expanded="true"] .lab-toggle-closed {
     display: none;
 }
+{% if event.lab_horizontal %}
+@media (min-width: 992px) {
+  .lab-horizontal-collapse.collapse:not(.show) { display: block; }
+  .lab-horizontal-toggle,
+  .lab-horizontal-summary { display: none; }
+}
+{% endif %}
 </style>
 {% endblock extra_css %}

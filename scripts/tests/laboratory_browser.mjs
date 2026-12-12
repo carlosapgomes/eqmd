@@ -28,8 +28,9 @@ import {
   runInitialScenario,
 } from "./laboratory_browser/scenarios.mjs";
 import { runCollapseScenario } from "./laboratory_browser/scenarios_collapse.mjs";
+import { runHorizontalScenario } from "./laboratory_browser/scenarios_horizontal.mjs";
 
-const SUPPORTED_SCENARIOS = new Set(["initial", "correction", "command", "collapse"]);
+const SUPPORTED_SCENARIOS = new Set(["initial", "correction", "command", "collapse", "horizontal"]);
 
 export function parseCliArgs(argv) {
   let scenario = "";
@@ -107,6 +108,12 @@ const SCENARIO_HANDLERS = {
       triggerLongRelease: () =>
         triggerStageInContainer(ctx.containerRoot, "materialize-long-release", "long-release.json"),
     }),
+  horizontal: (ctx) =>
+    runHorizontalScenario({
+      ...ctx,
+      triggerHorizontalReleases: () =>
+        triggerStageInContainer(ctx.containerRoot, "materialize-horizontal-releases", "horizontal-releases.json"),
+    }),
 };
 
 async function runSelectedScenario(scenario, opts) {
@@ -172,6 +179,7 @@ async function main() {
     if (scenarioResult.correction) result.correction = scenarioResult.correction;
     if (scenarioResult.command) result.command = scenarioResult.command;
     if (scenarioResult.collapse) result.collapse = scenarioResult.collapse;
+    if (scenarioResult.horizontal) result.horizontal = scenarioResult.horizontal;
     scenarioPassed = true;
   } catch (error) {
     result.error = String(error?.message ?? error);

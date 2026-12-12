@@ -121,6 +121,9 @@
       </h2>
     </div>
     <div class="card-body">
+      {% if horizontal_layout %}
+      <p class="lab-horizontal-text" style="white-space: pre-wrap;">{{ horizontal_text }}</p>
+      {% else %}
       {% for group in groups %}
         {% if show_group_headers %}
         <h3 class="h6 text-muted mt-3">{{ group.label }}</h3>
@@ -131,6 +134,7 @@
           {% endfor %}
         </ul>
       {% endfor %}
+      {% endif %}
     </div>
   </div>
 

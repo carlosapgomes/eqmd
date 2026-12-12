@@ -20,6 +20,7 @@ COPY_HEADER = "Resultados laboratoriais"
 UNCLASSIFIED_LABEL = "Outros"
 UNCLASSIFIED_ORDER = 999
 CARD_INLINE_ITEM_LIMIT = 4
+CARD_HORIZONTAL_CHAR_LIMIT = 110
 
 
 @dataclass(frozen=True)
@@ -62,9 +63,7 @@ def group_sort_key(result: LaboratoryResult) -> tuple[int, int, str, str]:
     """Return shared clinical ordering key for a laboratory result projection."""
     group_order, _ = _effective_group(result)
     item_order = (
-        UNCLASSIFIED_ORDER
-        if result.exam_item_order is None
-        else result.exam_item_order
+        UNCLASSIFIED_ORDER if result.exam_item_order is None else result.exam_item_order
     )
     return (
         group_order,
@@ -85,6 +84,31 @@ def group_items(items: Iterable[LaboratoryResult]) -> list[ItemGroup]:
     ]
 
 
+def uses_horizontal_layout(items: Iterable[LaboratoryResult]) -> bool:
+    """Horizontal only when every current item carries a short name."""
+    rows = list(items)
+    return bool(rows) and all(row.exam_short_name is not None for row in rows)
+
+
+def result_label(result: LaboratoryResult) -> str:
+    """Short name when it has a non-space character, else the full label."""
+    short_name = result.exam_short_name
+    if short_name is not None and short_name.strip():
+        return short_name
+    return result.current_name
+
+
+def render_horizontal_line(items: Iterable[LaboratoryResult]) -> str:
+    """Single ``label: value`` sequence joined by ``; `` and terminated by ``;``."""
+    ordered = [item for group in group_items(items) for item in group.items]
+    if not ordered:
+        return ""
+    return (
+        "; ".join(f"{result_label(item)}: {item.current_value}" for item in ordered)
+        + ";"
+    )
+
+
 def render_result_lines(items: Iterable[LaboratoryResult]) -> list[str]:
     """Render grouped plain-text lines without release header."""
     groups = group_items(items)
@@ -102,8 +126,11 @@ def render_result_lines(items: Iterable[LaboratoryResult]) -> list[str]:
 def render_release_lines(
     items: Iterable[LaboratoryResult], released_at: datetime
 ) -> list[str]:
-    """Render release header followed by grouped plain-text item lines."""
-    return [copy_header(released_at), *render_result_lines(items)]
+    """Render release header followed by items in the release layout."""
+    rows = list(items)
+    if uses_horizontal_layout(rows):
+        return [copy_header(released_at), render_horizontal_line(rows)]
+    return [copy_header(released_at), *render_result_lines(rows)]
 
 
 def build_copy_text(release: LaboratoryRelease) -> str:
@@ -139,6 +166,8 @@ def _prefetch_release_results(
 def _clear_lab_event(event: Event) -> None:
     event.is_laboratory_release = False
     event.lab_copy_text = ""
+    event.lab_horizontal = False
+    event.lab_horizontal_text = ""
     event.lab_items = []
     event.lab_groups = []
     event.lab_collapsed = False
@@ -146,12 +175,16 @@ def _clear_lab_event(event: Event) -> None:
     event.lab_release = None
 
 
-def _build_lab_summary(total: int, groups: list[ItemGroup]) -> str:
+def _count_summary(total: int) -> str:
     noun = "resultado" if total == 1 else "resultados"
+    return f"{total} {noun}"
+
+
+def _build_lab_summary(total: int, groups: list[ItemGroup]) -> str:
     if not groups:
-        return f"{total} {noun}"
+        return _count_summary(total)
     labels = ", ".join(group.label for group in groups)
-    return f"{total} {noun} · {labels}"
+    return f"{_count_summary(total)} · {labels}"
 
 
 def _attach_lab_event(
@@ -165,11 +198,18 @@ def _attach_lab_event(
     event.lab_release = release
     event.lab_groups = groups
     event.lab_items = ordered
-    event.lab_collapsed = len(ordered) > CARD_INLINE_ITEM_LIMIT
-    event.lab_summary = _build_lab_summary(len(ordered), groups)
-    event.lab_copy_text = "\n".join(
-        render_release_lines(ordered, release.released_at)
-    )
+    horizontal = uses_horizontal_layout(ordered)
+    event.lab_horizontal = horizontal
+    event.lab_horizontal_text = render_horizontal_line(ordered) if horizontal else ""
+    if horizontal:
+        event.lab_collapsed = (
+            len(event.lab_horizontal_text) > CARD_HORIZONTAL_CHAR_LIMIT
+        )
+        event.lab_summary = _count_summary(len(ordered))
+    else:
+        event.lab_collapsed = len(ordered) > CARD_INLINE_ITEM_LIMIT
+        event.lab_summary = _build_lab_summary(len(ordered), groups)
+    event.lab_copy_text = "\n".join(render_release_lines(ordered, release.released_at))
 
 
 def attach_lab_presentation(events: Iterable[Event]) -> None:
