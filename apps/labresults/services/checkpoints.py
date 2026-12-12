@@ -150,6 +150,7 @@ def _to_release_items(items: Sequence[RemoteRevisionItem]) -> list[dict[str, obj
             "exam_group_label": item.exam_group_label,
             "exam_group_order": item.exam_group_order,
             "exam_item_order": item.exam_item_order,
+            "exam_short_name": item.exam_short_name,
         }
         for item in items
     ]

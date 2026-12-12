@@ -28,6 +28,7 @@ class _MaterializedItem:
     exam_group_label: str | None = None
     exam_group_order: int | None = None
     exam_item_order: int | None = None
+    exam_short_name: str | None = None
 
 
 def _opt_text(value: object) -> str | None:
@@ -46,16 +47,14 @@ def _opt_order(value: object) -> int | None:
     return value
 
 
-def _normalize_single_item(
-    item: object, released_at: datetime, seen: set[uuid.UUID]
-) -> _MaterializedItem:
-    if not isinstance(item, Mapping):
-        raise TypeError("Laboratory items must be mappings")
+def _validated_item_identity(
+    item: Mapping[str, object], seen: set[uuid.UUID]
+) -> tuple[uuid.UUID, int, datetime | None]:
     external_id = uuid.UUID(str(item["external_result_id"]))
     if external_id in seen:
         raise ValueError("Duplicate external_result_id in release batch")
     seen.add(external_id)
-    revision = int(item["revision"])
+    revision = int(cast(int, item["revision"]))
     if revision < 1:
         raise ValueError("Source revision must be at least 1")
     published_at = item.get("published_at")
@@ -63,6 +62,15 @@ def _normalize_single_item(
         not isinstance(published_at, datetime) or timezone.is_naive(published_at)
     ):
         raise ValueError("published_at must be timezone-aware")
+    return external_id, revision, published_at
+
+
+def _normalize_single_item(
+    item: object, released_at: datetime, seen: set[uuid.UUID]
+) -> _MaterializedItem:
+    if not isinstance(item, Mapping):
+        raise TypeError("Laboratory items must be mappings")
+    external_id, revision, published_at = _validated_item_identity(item, seen)
     return _MaterializedItem(
         id=external_id,
         revision=revision,
@@ -74,6 +82,7 @@ def _normalize_single_item(
         exam_group_label=_opt_text(item.get("exam_group_label")),
         exam_group_order=_opt_order(item.get("exam_group_order")),
         exam_item_order=_opt_order(item.get("exam_item_order")),
+        exam_short_name=_opt_text(item.get("exam_short_name")),
     )
 
 

@@ -32,7 +32,7 @@ function sortItemInGroup(a, b) {
   return compareText(String(a.external_result_id), String(b.external_result_id));
 }
 
-export function buildExpectedCopyText(headerLocal, items) {
+function groupedItems(items) {
   const buckets = new Map();
   for (const item of items) {
     const { order, label } = effectiveGroup(item);
@@ -40,11 +40,40 @@ export function buildExpectedCopyText(headerLocal, items) {
     if (!buckets.has(key)) buckets.set(key, { order, label, items: [] });
     buckets.get(key).items.push(item);
   }
-  const groups = [...buckets.values()].sort((a, b) =>
+  return [...buckets.values()].sort((a, b) =>
     a.order !== b.order ? a.order - b.order : compareText(a.label, b.label)
   );
+}
+
+function orderedItems(items) {
+  return groupedItems(items).flatMap((group) =>
+    [...group.items].sort(sortItemInGroup)
+  );
+}
+
+function resultLabel(item) {
+  const shortName = item.exam_short_name;
+  return typeof shortName === "string" && shortName.trim() ? shortName : item.name;
+}
+
+function usesHorizontalLayout(items) {
+  return (
+    items.length > 0 &&
+    items.every((item) => typeof item.exam_short_name === "string")
+  );
+}
+
+export function buildExpectedCopyText(headerLocal, items) {
+  const header = `Resultados laboratoriais — ${headerLocal}`;
+  if (usesHorizontalLayout(items)) {
+    const line = orderedItems(items)
+      .map((item) => `${resultLabel(item)}: ${item.value}`)
+      .join("; ");
+    return `${header}\n${line};`;
+  }
+  const groups = groupedItems(items);
   const showHeaders = groups.length > 1;
-  const lines = [`Resultados laboratoriais — ${headerLocal}`];
+  const lines = [header];
   for (const group of groups) {
     if (showHeaders) lines.push(`[${group.label}]`);
     for (const item of [...group.items].sort(sortItemInGroup)) {

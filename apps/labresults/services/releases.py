@@ -62,6 +62,8 @@ class _RevisionItem(Protocol):
     def exam_group_order(self) -> int | None: ...
     @property
     def exam_item_order(self) -> int | None: ...
+    @property
+    def exam_short_name(self) -> str | None: ...
 
 
 def _invalidate_patient_timeline_caches(patient_pk: uuid.UUID) -> None:
@@ -160,15 +162,14 @@ def _validate_immutable_association(
     )
 
 
-def _update_result_projection(
-    existing: LaboratoryResult, item: _RevisionItem
-) -> None:
+def _update_result_projection(existing: LaboratoryResult, item: _RevisionItem) -> None:
     existing.current_name = item.exam_name
     existing.current_value = item.value_text
     existing.exam_group = item.exam_group
     existing.exam_group_label = item.exam_group_label
     existing.exam_group_order = item.exam_group_order
     existing.exam_item_order = item.exam_item_order
+    existing.exam_short_name = item.exam_short_name
     existing.save(
         update_fields=[
             "current_name",
@@ -177,6 +178,7 @@ def _update_result_projection(
             "exam_group_label",
             "exam_group_order",
             "exam_item_order",
+            "exam_short_name",
             "updated_at",
         ]
     )
@@ -209,13 +211,12 @@ def _apply_existing_result_revision(
     return outcome
 
 
-def _create_result_with_revision(
+def _create_result_projection(
     integration: LaboratoryIntegration,
     release: LaboratoryRelease,
     item: _RevisionItem,
-    actor: AbstractBaseUser,
-) -> str:
-    result = LaboratoryResult.objects.create(
+) -> LaboratoryResult:
+    return LaboratoryResult.objects.create(
         external_result_id=item.id,
         integration=integration,
         release=release,
@@ -225,7 +226,17 @@ def _create_result_with_revision(
         exam_group_label=item.exam_group_label,
         exam_group_order=item.exam_group_order,
         exam_item_order=item.exam_item_order,
+        exam_short_name=item.exam_short_name,
     )
+
+
+def _create_result_with_revision(
+    integration: LaboratoryIntegration,
+    release: LaboratoryRelease,
+    item: _RevisionItem,
+    actor: AbstractBaseUser,
+) -> str:
+    result = _create_result_projection(integration, release, item)
     LaboratoryResultRevision.objects.create(
         result=result,
         revision=item.revision,
