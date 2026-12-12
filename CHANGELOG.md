@@ -6,6 +6,34 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-11
+
+### Added — apresentação horizontal dos resultados laboratoriais
+
+- Campo opcional `exam_short_name` no contrato com o hgproxy, lido em cada
+  resultado e gravado só na projeção atual (`LaboratoryResult`), fora da
+  identidade e da detecção de conflito; migration `labresults.0004`
+  (`varchar(500)`, nullable). Payload sem o campo continua válido e não há
+  dependência de ordem de deploy.
+- Layout horizontal para liberações cujos itens todos trazem nome curto: o
+  texto de "Copiar resultados" vira uma única linha `Rótulo: valor;` seguido
+  de espaço, na ordem clínica compartilhada, com o cabeçalho inalterado e sem
+  títulos de grupo; item sem abreviação aparece com o nome completo;
+  liberação com algum item sem nome curto permanece no layout agrupado.
+- "Resultados atuais" do detalhe segue o layout da liberação; o histórico de
+  revisões continua agrupado, com títulos e nomes completos.
+
+### Changed — card da timeline e estrutura do contrato
+
+- Card horizontal sem títulos de grupo, colapsado acima de 110 caracteres
+  (limite calibrado em Chrome real a 360 px) com resumo só da contagem; a
+  partir de 992 px o texto fechado é sempre visível e o botão fica oculto,
+  só por CSS. O layout agrupado não muda.
+- Decodificadores JSON de `apps/labresults/contracts.py` extraídos para
+  `apps/labresults/services/schema.py`, com reexportação dos parsers
+  públicos; nenhum importador mudou.
+- Harness de browser ganha o cenário `horizontal`, em 360 px e 1280 px.
+
 ## [0.15.1] - 2026-12-08
 
 ### Changed — deploy
