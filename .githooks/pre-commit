@@ -12,7 +12,7 @@ fi
 mapfile -t staged_md < <(
   git diff --cached --name-only --diff-filter=ACMR \
     | grep -E '\.md$' \
-    | grep -vE '^(\.pi/|\.codex/)' \
+    | grep -vE '^(\.pi/|\.codex/|\.agents/)' \
     || true
 )
 

@@ -1,5 +1,6 @@
 .pi/**
 .codex/**
+.agents/**
 node_modules/**
 .git/**
 

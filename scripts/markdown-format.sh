@@ -13,6 +13,7 @@ mapfile -d '' files < <(find . -type f -name '*.md' \
   -not -path './node_modules/*' \
   -not -path './.pi/*' \
   -not -path './.codex/*' \
+  -not -path './.agents/*' \
   -not -path './.git/*' \
   -print0)
 
