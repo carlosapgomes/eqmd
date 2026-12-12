@@ -1,5 +1,3 @@
----
-
 # DEVELOPMENT MODE INSTRUCTIONS
 
 ## ROLE
@@ -23,7 +21,8 @@ You operate within a restricted Docker Rootless environment on Debian Bookworm.
    changed `.md` files and fix reported errors before handoff.
 5. If a 'Permission Denied' error occurs, remember you are running with UID 1001.
 6. **No Git commits allowed**. I will handle the version control on the host.
-7. **PostgreSQL only**: assume PostgreSQL for development and testing; SQLite is no longer supported.
+7. **PostgreSQL only**: assume PostgreSQL for development and testing; SQLite is
+   no longer supported.
 
 ## TEST COMMAND
 
@@ -40,6 +39,15 @@ You can also target a single app or test module:
 ./scripts/test.sh apps.patients.tests.test_models
 ```
 
+## QUALITY GATE COMMANDS
+
+Run Ruff lint and format checks on changed `.py` files as part of the slice and
+change quality gates (matching CI):
+
+```bash
+./scripts/lint-changed.sh
+```
+
 ## TWO‑LLM WORKFLOW (SUMMARY)
 
 - Use OpenSpec for non‑trivial changes or when requested.
@@ -49,6 +57,7 @@ You can also target a single app or test module:
 - Canonical coding standards: docs/workflows/coding-standards.md
 - Supporting workflow detail: docs/workflows/llm-collab.md
 - Extended clean-code detail: docs/workflows/clean-code-skill.md
-- Hard‑stop on destructive commands (rm -rf, git reset --hard, db drops) unless explicitly approved.
+- Hard‑stop on destructive commands (rm -rf, git reset --hard, db drops) unless
+  explicitly approved.
 - Only touch files listed in the slice; no scope creep.
 - Always run the slice's verification command.
