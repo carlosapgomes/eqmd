@@ -6,6 +6,60 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-13
+
+### Added — pré-preenchimento do relatório de alta pela última evolução
+
+- Serviço `apps/dischargereports/services/evolution_prefill.py`
+  (`build_evolution_prefill`): busca a última evolução publicada e ativa
+  (`DailyNote`, excluindo rascunhos humanos, rascunhos de bot e registros
+  soft-deleted) para pré-preencher `problems_and_diagnosis`
+  (`### Lista de Problemas`), `exams_list` (`### Exames`) e
+  `inpatient_medical_history` (conteúdo residual, incluindo `### Conduta`) na
+  criação de relatório de alta (`DischargeReportCreateView`), removendo os
+  cabeçalhos extraídos e normalizando itens sem marcador com `"- "`.
+- Banner informativo no formulário de criação (`dischargereport_create.html`)
+  exibindo data e hora local (`DD/MM/AAAA HH:MM`) da evolução usada como
+  origem e lembrando a revisão clínica antes de salvar; a duplicação de
+  relatórios e reenvios POST com erro de validação permanecem inalterados.
+- `split_note_sections()` em
+  `apps/patients/services/ward_map_note_sections.py` recebe parâmetros
+  opcionais `markers` e `strip_marker_heading`, preservando integralmente o
+  comportamento da exportação XLSX do mapa de enfermaria.
+- Change OpenSpec `prefill-discharge-report-from-evolution` arquivada e spec
+  canônica `discharge-report-prefill` sincronizada (`7c03257`).
+
+### Changed — limpeza de texto, Markdown no detalhe e tooling
+
+- `clean_text_field()` (`apps/dischargereports/utils.py`) preserva quebras de
+  linha simples antes de marcadores de lista (`-`, `*`, `+`, `•`, `\d+[.)]`)
+  e ao redor de cabeçalhos Markdown (`#`–`######`), mantendo o desdobramento
+  de quebras no meio de parágrafos de prosa.
+- Detalhe do relatório de alta (`dischargereport_detail.html`) renderiza os
+  sete campos clínicos com o filtro compartilhado `|markdown` dentro de
+  `.markdown-content` (com sanitização HTML), substituindo `|linebreaks`.
+- Tooling de desenvolvimento: adição de `scripts/lint-changed.sh` para checks
+  do Ruff nos arquivos Python alterados, atualização de `.markdownlint.json` e
+  `AGENTS.md` (`097c66f`), e atualização dos skills/configuração do OpenSpec
+  (`8b4a4ab`).
+
+### Fixed — autoria de alta hospitalar (`discharged_by`)
+
+- Migration aditiva `patients.0009_patientadmission_discharged_by`: adiciona
+  `discharged_by` (`ForeignKey` nullable, `ON DELETE PROTECT`) em
+  `PatientAdmission`, preenchida em `Patient.discharge_patient()`,
+  `PatientAdmission.update_discharge_info()` e no
+  `PatientAdmissionAdmin.save_model()` na transição para alta, e limpa em
+  `cancel_discharge()` ou quando `discharge_datetime` é removido.
+- Sinal `create_admission_discharge_events` (`apps/patients/signals.py`)
+  passa a atribuir `DischargeEvent.created_by` a `discharged_by or updated_by`
+  (em vez de `created_by` da internação) e restaura um `DischargeEvent`
+  soft-deleted no lugar ao registrar nova alta após cancelamento, sem alterar
+  eventos legados.
+- Endpoints `PatientAdmissionsAPIView` e `AdmissionDetailAPIView` expõem
+  `discharged_by` (nome completo ou username; `null` em registros legados sem
+  autoria) com `select_related("discharged_by")`.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added — apresentação horizontal dos resultados laboratoriais
