@@ -1,0 +1,32 @@
+# Production override targeting an operator-managed external PostgreSQL 18
+# cluster over the existing dedicated internal database network (EQMD_NET_DB).
+#
+# Layer after docker-compose.eon.yml with --env-file:
+#
+#   docker compose -f docker-compose.eon.yml -f docker-compose.central-db.yml \
+#     --env-file env.eon up -d
+#
+# Keeps docker-compose.eon.yml untouched and moves the local postgres
+# service to an opt-in legacy profile so `up -d` never starts it.
+services:
+  eqmd:
+    depends_on: !reset []
+    environment:
+      DATABASE_ENGINE: django.db.backends.postgresql
+      DATABASE_NAME: ${DATABASE_NAME:?DATABASE_NAME is required}
+      DATABASE_USER: ${DATABASE_USER:?DATABASE_USER is required}
+      DATABASE_PASSWORD: ${EQMD_USER_PASSWORD:?EQMD_USER_PASSWORD is required}
+      DATABASE_HOST: ${DATABASE_HOST:?DATABASE_HOST is required}
+      DATABASE_PORT: ${DATABASE_PORT:-5432}
+
+  migrate:
+    environment:
+      DATABASE_ENGINE: django.db.backends.postgresql
+      DATABASE_NAME: ${DATABASE_NAME:?DATABASE_NAME is required}
+      DATABASE_HOST: ${DATABASE_HOST:?DATABASE_HOST is required}
+      DATABASE_PORT: ${DATABASE_PORT:-5432}
+      DATABASE_USER: ${EQMD_MIGRATOR_USER:?EQMD_MIGRATOR_USER is required}
+      DATABASE_PASSWORD: ${EQMD_MIGRATOR_PASSWORD:?EQMD_MIGRATOR_PASSWORD is required}
+
+  postgres:
+    profiles: ["legacy-local-db"]

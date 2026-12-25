@@ -69,8 +69,14 @@ esac
 [ "$APP_DIR" = "/" ] && fail "EQMD_APP_DIR invalido"
 
 COMPOSE="$APP_DIR/docker-compose.eon.yml"
+COMPOSE_CENTRAL="$APP_DIR/docker-compose.central-db.yml"
 ENV_FILE="$APP_DIR/env.eon"
 EV="$APP_DIR/staging/upgrades/$TS"
+
+COMPOSE_ARGS=(-f "$COMPOSE")
+if [ -f "$COMPOSE_CENTRAL" ]; then
+  COMPOSE_ARGS+=(-f "$COMPOSE_CENTRAL")
+fi
 
 cd "$APP_DIR"
 [ -f "$COMPOSE" ] && [ -f "$ENV_FILE" ] || fail "compose/env ausentes em $APP_DIR"
@@ -79,7 +85,7 @@ cd "$APP_DIR"
 exec 9>/run/lock/eqmd-upgrade.lock
 flock -n 9 || fail "outra execucao de upgrade em andamento"
 
-dc() { docker compose -f "$COMPOSE" --env-file "$ENV_FILE" "$@"; }
+dc() { docker compose "${COMPOSE_ARGS[@]}" --env-file "$ENV_FILE" "$@"; }
 
 # All app-digest references must be identical before we touch anything.
 mapfile -t REFS < <(grep -o 'ghcr.io/carlosapgomes/eqmd@sha256:[a-f0-9]*' "$COMPOSE" | sed 's/.*@//')
@@ -93,11 +99,15 @@ N_BEFORE="${#REFS[@]}"
 mkdir -p "$EV" && chmod 700 "$EV"
 
 rollback_help() {
+  local compose_flags="-f $COMPOSE"
+  if [ -f "$COMPOSE_CENTRAL" ]; then
+    compose_flags="$compose_flags -f $COMPOSE_CENTRAL"
+  fi
   cat <<EOF
 ROLLBACK (digest atual registrado: $OLD_DIGEST):
   sed -i 's|eqmd@[^ "]*|eqmd@$OLD_DIGEST|g' $COMPOSE
-  docker compose -f $COMPOSE --env-file $ENV_FILE up -d
-  docker compose -f $COMPOSE --env-file $ENV_FILE --profile ops run --rm init
+  docker compose $compose_flags --env-file $ENV_FILE up -d
+  docker compose $compose_flags --env-file $ENV_FILE --profile ops run --rm init
   # (init recompoe os estaticos da versao anterior; valide login e /health/)
   # (se a falha ocorreu antes do up -d, o up -d acima nao recria nada)
   # schema e forward-only: restaure backup apenas com procedimento dedicado
@@ -118,8 +128,20 @@ df -h "$APP_DIR" | tee "$EV/df.txt"
 cp "$COMPOSE" "$EV/compose-before.yml"
 
 echo "== 1. backup fresco (obrigatorio) =="
-dc exec -T postgres pg_dump -U eqmd_migrator -d eqmd_db -Fc \
-  >"$EV/db-pre-upgrade.dump" || fail "pg_dump falhou - NAO prosseguir"
+if [ -f "$COMPOSE_CENTRAL" ]; then
+  env_val() { grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
+  DB_NAME="${DATABASE_NAME:-$(env_val DATABASE_NAME)}"
+  PG_CONTAINER="${EQMD_PG_CONTAINER:-$(env_val EQMD_PG_CONTAINER)}"
+  PG_ADMIN_USER="${EQMD_PG_ADMIN_USER:-$(env_val EQMD_PG_ADMIN_USER)}"
+  [ -n "$DB_NAME" ] || fail "DATABASE_NAME ausente em $ENV_FILE"
+  [ -n "$PG_CONTAINER" ] || fail "EQMD_PG_CONTAINER ausente em $ENV_FILE"
+  [ -n "$PG_ADMIN_USER" ] || fail "EQMD_PG_ADMIN_USER ausente em $ENV_FILE"
+  docker exec "$PG_CONTAINER" pg_dump -U "$PG_ADMIN_USER" -d "$DB_NAME" -Fc \
+    >"$EV/db-pre-upgrade.dump" || fail "pg_dump falhou - NAO prosseguir"
+else
+  dc exec -T postgres pg_dump -U eqmd_migrator -d eqmd_db -Fc \
+    >"$EV/db-pre-upgrade.dump" || fail "pg_dump falhou - NAO prosseguir"
+fi
 docker run --rm -v eqmd_media:/media:ro --entrypoint tar \
   "ghcr.io/carlosapgomes/eqmd@$OLD_DIGEST" -C /media -czf - . \
   >"$EV/media-pre-upgrade.tgz" || fail "export de midia falhou"
@@ -166,7 +188,7 @@ HEALTHY=0
 # deploy) -> janela de espera 180s cobre start_period + retries + margem.
 for i in $(seq 1 45); do
   ST="$(docker inspect --format '{{.State.Health.Status}}' \
-    "$(docker compose -f "$COMPOSE" --env-file "$ENV_FILE" ps -q eqmd)" 2>/dev/null || true)"
+    "$(docker compose "${COMPOSE_ARGS[@]}" --env-file "$ENV_FILE" ps -q eqmd)" 2>/dev/null || true)"
   echo "   tentativa $i: health=$ST"
   if [ "$ST" = "healthy" ]; then HEALTHY=1; break; fi
   sleep 4
