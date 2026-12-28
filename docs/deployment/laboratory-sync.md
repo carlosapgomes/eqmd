@@ -20,8 +20,9 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
 ## Pré-requisitos antes da primeira ativação
 
 1. **Migrações aditivas aplicadas (com aprovação separada):** confirmar que as
-   migrações de `apps.labresults` foram aplicadas no ambiente alvo. Não criar
-   nem alterar o usuário técnico `system-laboratory` manualmente.
+   migrações de `apps.labresults` (incluindo `0005_pol_v1_models`) foram
+   aplicadas no ambiente alvo. Não criar nem alterar o usuário técnico
+   `system-laboratory` manualmente.
 2. **Variáveis de ambiente privadas (sem segredos em CLI, Git ou cron):**
    definir apenas no arquivo privado de ambiente do container (`--env-file`):
    - `LAB_RESULTS_SYNC_ENABLED=false` (manter `false` até concluir a validação)
@@ -63,6 +64,50 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
    `# LAB_SYNC_JOB` (mais o espaço seguinte) da única linha `0 */3 * * *`,
    mantendo `exec -T` (sem TTY) e `--env-file` privado. Não alterar os cinco
    jobs históricos da migração `eon`.
+
+## Cutover coordenado para `pol-v1` (Opção B)
+
+O `hgproxy` substitui `natural-v1` por `pol-v1` _in-place_ em `/api/v1/`
+(`/laboratory-results` e `/laboratory-changes`), sem janela paralela em
+`/api/v2/`. Registros históricos `natural-v1` permanecem legíveis no EquipeMed
+(`identity_mode="natural-v1"`), enquanto a sincronização passa a exigir o
+cutover coordenado abaixo:
+
+1. **Pausar cron:** suspender imediatamente o agendamento de `sync_lab_results`
+   (recolocar `# LAB_SYNC_JOB` ou remover o arquivo em `/etc/cron.d/`) e
+   confirmar que nenhuma execução está ativa.
+2. **Backup dos dois bancos de dados:** executar backup completo do banco do
+   `hgproxy` e do banco PostgreSQL do EquipeMed (`eqmd_postgres`) antes de
+   qualquer deploy ou migração.
+3. **Deploy e migração do `hgproxy`:** implantar a versão `pol-v1` do
+   `hgproxy` e aplicar suas migrações.
+4. **Deploy e migração do `eqmd`:** implantar a versão `pol-v1` do EquipeMed e
+   aplicar as migrações de schema (sem excluir registros históricos).
+5. **Reset explícito de cursores (`reset_lab_sync_cursors --confirm`):**
+   executar o comando único de cutover sem TTY (`exec -T`) para retornar
+   `LaboratorySyncState` à fase `bootstrap`, limpar `changes_cursor` e
+   incrementar `generation`, preservando integralmente todos os registros
+   clínicos existentes (`LaboratoryRelease`, `LaboratoryReleaseEvent`,
+   `LaboratoryResult` e `LaboratoryResultRevision`):
+
+   ```bash
+   docker compose -f <EQMD_APP_DIR>/docker-compose.yml \
+     --env-file <EQMD_APP_DIR>/.env.prod \
+     exec -T eqmd python manage.py reset_lab_sync_cursors --confirm
+   ```
+
+   Sem `--confirm`, o comando falha sem alterar linhas. Para diagnóstico ou
+   cutover pontual, pode-se restringir com `--patient <UUID>`; na execução
+   global, o comando adquire o `IntegrationAdvisoryLock` para impedir corrida
+   com o worker de sincronização.
+
+6. **Execução manual de `sync_lab_results` e validação:** rodar
+   `sync_lab_results --dry-run` e, em seguida, `sync_lab_results` manual (com
+   `exec -T`), confirmando ausência de erros de schema, `cursor_invalid` ou
+   `cursor_signing_unavailable` e validando a importação por categoria
+   (`laboratory`, `imaging`, `pathology`, `other`).
+7. **Retomar cron:** reabilitar a linha `0 */3 * * *` em `/etc/cron.d/` apenas
+   após validar a execução manual.
 
 ## Comportamento de cache (`LocMemCache` por processo)
 
@@ -109,8 +154,9 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
 
 - **`cursor_invalid` (HTTP 400 `invalid_cursor`):** preservam-se o checkpoint e
   os dados do paciente sem reset automático nem novo bootstrap silencioso.
-  Investigar e recuperar a chave de assinatura de cursores no hgproxy ou abrir
-  procedimento supervisionado específico.
+  Investigar e recuperar a chave de assinatura de cursores no hgproxy ou usar
+  explicitamente `reset_lab_sync_cursors --confirm [--patient <UUID>]` em
+  procedimento supervisionado.
 - **`cursor_signing_unavailable` (HTTP 503):** indica indisponibilidade de
   configuração de assinatura no hgproxy. O comando aborta globalmente sem
   retentativa nem multiplicação de chamadas aos demais pacientes, preservando
@@ -160,8 +206,16 @@ periódica e rollback da sincronização laboratorial entre o **hgproxy** e o
    arquivo em `/etc/cron.d/`).
 2. Definir `LAB_RESULTS_SYNC_ENABLED=false` no arquivo privado de ambiente e
    recarregar apenas se necessário.
-3. **Nunca** executar reverse migration destrutiva nem excluir registros de
+3. **Rollback assimétrico (`pol-v1`):** reverter apenas o `eqmd` após a
+   gravação de linhas `pol-v1` quebra a renderização das novas linhas
+   (`analytes`, `category`, `payload_snapshot`) e mantém incompatibilidade com
+   o contrato `pol-v1` servido pelo `hgproxy`. Preferir _forward-fix_; caso o
+   rollback completo seja inevitável, pausar o cron, desabilitar a
+   sincronização e restaurar os backups pareados pré-cutover de **ambos** os
+   bancos (`hgproxy` e `eqmd`) em conjunto.
+4. **Nunca** executar reverse migration destrutiva nem excluir registros de
    `LaboratoryRelease`, `LaboratoryReleaseEvent`, `LaboratoryResult`,
    `LaboratoryResultRevision`, `LaboratorySyncState` ou o usuário técnico
-   `system-laboratory`. Caso seja necessário reverter código, manter versão
-   compatível com o schema aditivo e com a interface de leitura habilitada.
+   `system-laboratory`. Caso seja necessário reverter código em janela
+   compatível, manter versão que suporte o schema aditivo e a interface de
+   leitura habilitada.

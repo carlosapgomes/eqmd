@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from apps.labresults.contracts import HgproxyClientConfig, SelectedPatientContext
 from apps.labresults.models import LaboratoryRelease, LaboratoryReleaseEvent
+from apps.labresults.models.releases import compute_group_key
 from apps.labresults.services.client import HgproxyLaboratoryClient
 from apps.labresults.services.incremental import sync_patient_context_incremental
 from apps.labresults.tests.helpers import (
@@ -252,7 +253,10 @@ def _sync_release(
 def _release_entry(
     patient: Patient, moment: datetime, items: list[_Item]
 ) -> dict[str, object]:
-    release = LaboratoryRelease.objects.get(patient=patient, released_at=moment)
+    release = LaboratoryRelease.objects.get(
+        patient=patient,
+        group_key=compute_group_key("laboratory", moment),
+    )
     event = LaboratoryReleaseEvent.objects.get(release=release)
     expected_items = [_expected_item(item) for item in items]
     line = _horizontal_line(expected_items)

@@ -1,10 +1,12 @@
 """R1/R2: materialization, uniqueness and technical identity (S1)."""
 
-from datetime import UTC, timedelta
+import uuid
+from datetime import UTC, date, timedelta
 
 from django.contrib.auth.models import Group
-from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from apps.accounts.models import EqmdCustomUser
@@ -17,6 +19,7 @@ from apps.labresults.models import (
     LaboratoryResult,
     LaboratoryResultRevision,
 )
+from apps.labresults.models.releases import compute_group_key
 from apps.labresults.services.actors import (
     TechnicalIdentityConflict,
     ensure_laboratory_integration,
@@ -397,3 +400,252 @@ class TechnicalIdentityTests(TestCase):
         self.assertIsNone(release.event.draft_promoted_by)
         revision = LaboratoryResultRevision.objects.get(result__release=release)
         self.assertEqual(revision.actor, actor)
+
+
+class PolV1ModelAndGroupingTests(TestCase):
+    doctor: EqmdCustomUser
+    patient: Patient
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("pol-model-doc")
+        cls.patient = make_patient(cls.doctor)
+
+    def test_compute_group_key_for_lab_and_non_lab_categories(self) -> None:
+        minus_three = RELEASED_AT.astimezone(
+            timezone.get_fixed_timezone(timedelta(hours=-3))
+        )
+        utc_expected = f"lab:{RELEASED_AT.astimezone(UTC).isoformat()}"
+        self.assertEqual(compute_group_key("laboratory", minus_three), utc_expected)
+        ext_id = uuid.uuid4()
+        for category in ("imaging", "pathology", "other"):
+            self.assertEqual(
+                compute_group_key(category, RELEASED_AT, ext_id), f"item:{ext_id}"
+            )
+        with self.assertRaises(ValueError):
+            compute_group_key("imaging", RELEASED_AT, None)
+        with self.assertRaises(ValueError):
+            compute_group_key("invalid", RELEASED_AT, ext_id)
+
+    def test_lab_and_two_non_lab_releases_same_released_at_without_collision(
+        self,
+    ) -> None:
+        integration = ensure_laboratory_integration()
+        img1_id = uuid.uuid4()
+        img2_id = uuid.uuid4()
+        path_id = uuid.uuid4()
+
+        lab_release = LaboratoryRelease.objects.create(
+            integration=integration,
+            patient=self.patient,
+            released_at=RELEASED_AT,
+            category=LaboratoryRelease.Category.LABORATORY,
+            released_at_precision=LaboratoryRelease.ReleasedAtPrecision.MINUTE,
+            group_key=compute_group_key("laboratory", RELEASED_AT),
+        )
+        img1_release = LaboratoryRelease.objects.create(
+            integration=integration,
+            patient=self.patient,
+            released_at=RELEASED_AT,
+            category=LaboratoryRelease.Category.IMAGING,
+            released_at_precision=LaboratoryRelease.ReleasedAtPrecision.DATE,
+            group_key=compute_group_key("imaging", RELEASED_AT, img1_id),
+        )
+        img2_release = LaboratoryRelease.objects.create(
+            integration=integration,
+            patient=self.patient,
+            released_at=RELEASED_AT,
+            category=LaboratoryRelease.Category.IMAGING,
+            released_at_precision=LaboratoryRelease.ReleasedAtPrecision.MINUTE,
+            group_key=compute_group_key("imaging", RELEASED_AT, img2_id),
+        )
+        path_release = LaboratoryRelease.objects.create(
+            integration=integration,
+            patient=self.patient,
+            released_at=RELEASED_AT,
+            category=LaboratoryRelease.Category.PATHOLOGY,
+            released_at_precision=LaboratoryRelease.ReleasedAtPrecision.MINUTE,
+            group_key=compute_group_key("pathology", RELEASED_AT, path_id),
+        )
+        self.assertEqual(
+            LaboratoryRelease.objects.filter(patient=self.patient).count(), 4
+        )
+        self.assertEqual(Event.EXAM_RESULT_EVENT, 4)
+
+        for rel in (lab_release, img1_release, img2_release, path_release):
+            ev = LaboratoryReleaseEvent.objects.create(
+                release=rel,
+                patient=self.patient,
+                event_datetime=RELEASED_AT,
+                description="Resultados importados",
+                created_by=integration.technical_user,
+                updated_by=integration.technical_user,
+                is_draft=False,
+            )
+            self.assertEqual(ev.event_type, Event.EXAM_RESULT_EVENT)
+
+        # Duplicate group_key for same integration + patient fails under lab_release_unique_group_key.
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            LaboratoryRelease.objects.create(
+                integration=integration,
+                patient=self.patient,
+                released_at=RELEASED_AT + timedelta(minutes=5),
+                category=LaboratoryRelease.Category.IMAGING,
+                group_key=compute_group_key("imaging", RELEASED_AT, img1_id),
+            )
+
+    def test_pol_v1_fields_on_result_and_revision_preserve_natural_v1_defaults(
+        self,
+    ) -> None:
+        integration = ensure_laboratory_integration()
+        ext_id = uuid.uuid4()
+        release = LaboratoryRelease.objects.create(
+            integration=integration,
+            patient=self.patient,
+            released_at=RELEASED_AT,
+            category="imaging",
+            released_at_precision="date",
+            group_key=compute_group_key("imaging", RELEASED_AT, ext_id),
+        )
+        analytes = [
+            {
+                "section": "ERITROGRAMA",
+                "name": "Hemoglobina",
+                "short_name": "Hb",
+                "value_text": "12,4",
+                "unit": "g/dL",
+                "reference_range": "13,0 - 17,0",
+                "group": "hemograma",
+                "order": 1,
+            }
+        ]
+        result = LaboratoryResult.objects.create(
+            external_result_id=ext_id,
+            integration=integration,
+            release=release,
+            current_name="ULTRASSONOGRAFIA DE ABDOMEN",
+            current_value="",
+            identity_mode="pol-v1",
+            category="imaging",
+            modality="usg",
+            source_key="90000950_1",
+            solicitation_id="90000950",
+            item_seq=1,
+            service_unit="BIOIMAGEM SETOR 1",
+            material=None,
+            status="LI",
+            origin="Internação",
+            order_date=date(2026, 12, 25),
+            received_at=RELEASED_AT - timedelta(hours=2),
+            released_at_precision="date",
+            analytes=analytes,
+            report_text="Laudo completo.",
+            diagnostic_impression="Achado sintético.",
+            notes="Sem intercorrências.",
+            reported_by="Dr(a). Exemplo - CRM 00000",
+            content_hash="c" * 64,
+        )
+        rev = LaboratoryResultRevision.objects.create(
+            result=result,
+            revision=1,
+            name="ULTRASSONOGRAFIA DE ABDOMEN",
+            value="",
+            actor=integration.technical_user,
+            published_at=RELEASED_AT,
+            content_hash="c" * 64,
+            payload_snapshot={"exam_name": "ULTRASSONOGRAFIA DE ABDOMEN"},
+        )
+        result.refresh_from_db()
+        rev.refresh_from_db()
+        self.assertEqual(result.identity_mode, "pol-v1")
+        self.assertEqual(result.modality, "usg")
+        self.assertEqual(result.analytes, analytes)
+        self.assertEqual(rev.content_hash, "c" * 64)
+        self.assertEqual(
+            rev.payload_snapshot, {"exam_name": "ULTRASSONOGRAFIA DE ABDOMEN"}
+        )
+
+        # Legacy natural-v1 row defaults remain intact.
+        legacy_release = materialize_release(
+            self.patient, RELEASED_AT + timedelta(hours=1), make_items(1)
+        )
+        legacy_result = LaboratoryResult.objects.get(release=legacy_release)
+        legacy_rev = LaboratoryResultRevision.objects.get(result=legacy_result)
+        self.assertEqual(legacy_result.identity_mode, "natural-v1")
+        self.assertEqual(legacy_result.category, "laboratory")
+        self.assertIsNone(legacy_rev.content_hash)
+        self.assertIsNone(legacy_rev.payload_snapshot)
+
+
+class PolV1MigrationBackfillTests(TransactionTestCase):
+    def _restore_latest_migration(self) -> None:
+        executor = MigrationExecutor(connection)
+        executor.migrate([("labresults", "0005_pol_v1_models")])
+
+    def test_0005_backfills_existing_releases_before_constraint_swap(self) -> None:
+        self.addCleanup(self._restore_latest_migration)
+        executor = MigrationExecutor(connection)
+        executor.migrate([("labresults", "0004_laboratoryresult_exam_short_name")])
+
+        old_apps = executor.loader.project_state(
+            [("labresults", "0004_laboratoryresult_exam_short_name")]
+        ).apps
+        User = old_apps.get_model("accounts", "EqmdCustomUser")
+        PatientModel = old_apps.get_model("patients", "Patient")
+        IntegrationModel = old_apps.get_model("labresults", "LaboratoryIntegration")
+        ReleaseModel = old_apps.get_model("labresults", "LaboratoryRelease")
+        ResultModel = old_apps.get_model("labresults", "LaboratoryResult")
+        RevisionModel = old_apps.get_model("labresults", "LaboratoryResultRevision")
+
+        user = User.objects.create(
+            username="mig-doc",
+            email="mig-doc@example.com",
+            password="x",
+            is_active=True,
+        )
+        tech = User.objects.create(
+            username="system-laboratory",
+            email="system-lab@example.com",
+            password="!",
+            is_active=False,
+        )
+        patient = PatientModel.objects.create(
+            name="Mig Patient",
+            birthday=date(1990, 1, 1),
+            gender="M",
+            status=1,
+            created_by=user,
+            updated_by=user,
+        )
+        integration = IntegrationModel.objects.create(
+            key="hgproxy", technical_user=tech
+        )
+        rel = ReleaseModel.objects.create(
+            integration=integration, patient=patient, released_at=RELEASED_AT
+        )
+        res = ResultModel.objects.create(
+            external_result_id=uuid.uuid4(),
+            integration=integration,
+            release=rel,
+            current_name="Hb",
+            current_value="12.0",
+        )
+        RevisionModel.objects.create(
+            result=res, revision=1, name="Hb", value="12.0", actor=tech
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([("labresults", "0005_pol_v1_models")])
+
+        migrated_rel = LaboratoryRelease.objects.get(pk=rel.pk)
+        migrated_res = LaboratoryResult.objects.get(pk=res.pk)
+        migrated_rev = LaboratoryResultRevision.objects.get(result=migrated_res)
+        self.assertEqual(migrated_rel.category, "laboratory")
+        self.assertEqual(migrated_rel.released_at_precision, "minute")
+        self.assertEqual(
+            migrated_rel.group_key, f"lab:{RELEASED_AT.astimezone(UTC).isoformat()}"
+        )
+        self.assertEqual(migrated_res.identity_mode, "natural-v1")
+        self.assertEqual(migrated_res.category, "laboratory")
+        self.assertIsNone(migrated_rev.content_hash)
+        self.assertIsNone(migrated_rev.payload_snapshot)

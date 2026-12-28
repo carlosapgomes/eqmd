@@ -10,6 +10,8 @@ from urllib.parse import quote, urlencode, urlparse
 from django.conf import settings
 
 from apps.labresults.contracts import (
+    ALLOWED_CATEGORIES,
+    ALLOWED_MODALITIES,
     DEFAULT_FEED_PAGE_SIZE,
     DEFAULT_SNAPSHOT_PAGE_SIZE,
     MAX_FEED_PAGE_SIZE,
@@ -98,6 +100,18 @@ def _require_record(record: str) -> str:
     return transport_record
 
 
+def _validate_snapshot_filters(category: str | None, modality: str | None) -> None:
+    if category is not None and (
+        not isinstance(category, str) or category not in ALLOWED_CATEGORIES
+    ):
+        raise LabRequestContractError("invalid_category")
+    if modality is not None:
+        if not isinstance(modality, str) or modality not in ALLOWED_MODALITIES:
+            raise LabRequestContractError("invalid_modality")
+        if category is not None and category != "imaging":
+            raise LabRequestContractError("invalid_modality")
+
+
 def _extract_error_code(body: bytes) -> str | None:
     try:
         data = json.loads(body.decode("utf-8"))
@@ -184,11 +198,14 @@ class HgproxyLaboratoryClient:
         record: str,
         released_from: datetime,
         released_before: datetime | None = None,
+        category: str | None = None,
+        modality: str | None = None,
         page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
         cursor: str | None = None,
     ) -> SnapshotPage:
         """Fetch one validated snapshot page (never sends admission_id)."""
         safe_record = _require_record(record)
+        _validate_snapshot_filters(category, modality)
         if released_from.tzinfo is None or released_from.utcoffset() is None:
             raise LabRequestContractError("naive_released_from")
         if released_before is not None:
@@ -204,6 +221,10 @@ class HgproxyLaboratoryClient:
         }
         if released_before is not None:
             query["released_before"] = released_before.isoformat()
+        if category is not None:
+            query["category"] = category
+        if modality is not None:
+            query["modality"] = modality
         if cursor is not None:
             query["cursor"] = cursor
         path = f"/api/v1/patients/{quote(safe_record, safe='')}/laboratory-results"
@@ -215,9 +236,12 @@ class HgproxyLaboratoryClient:
         record: str,
         released_from: datetime,
         released_before: datetime | None = None,
+        category: str | None = None,
+        modality: str | None = None,
         page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
     ) -> Iterator[SnapshotPage]:
         """Yield every snapshot page, failing on continuation loops or budget overflow."""
+        _validate_snapshot_filters(category, modality)
         visited: set[str] = set()
         cursor: str | None = None
         pages_seen = 0
@@ -226,6 +250,8 @@ class HgproxyLaboratoryClient:
                 record=record,
                 released_from=released_from,
                 released_before=released_before,
+                category=category,
+                modality=modality,
                 page_size=page_size,
                 cursor=cursor,
             )

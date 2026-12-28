@@ -14,6 +14,10 @@ export const RUN_ROOT_BASE = "/tmp/eqmd-lab-browser";
 const EXCLUDED = new Set([
   ".git",
   ".env",
+  ".claude",
+  ".agents",
+  ".codex",
+  ".pi",
   "media",
   "logs",
   "node_modules",
@@ -21,6 +25,7 @@ const EXCLUDED = new Set([
   ".venv",
   "__pycache__",
   ".mypy_cache",
+  ".pytest_cache",
   ".ruff_cache",
   "temp",
   "backups",

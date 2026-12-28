@@ -1,12 +1,14 @@
 {% extends "base_app.html" %}
 
-{% block title %}Resultados Laboratoriais - {{ release.patient.name }}{% endblock %}
+{% block title %}{{ page_title }} - {{ release.patient.name }}{% endblock %}
 
 {% block extra_css %}
 <style>
-  /* Bootstrap toggles aria-expanded on the history control; the chevron follows it. */
+  /* Bootstrap toggles aria-expanded on collapse controls; the chevron follows it. */
   .lab-history-toggle[aria-expanded="false"] .lab-history-open,
-  .lab-history-toggle[aria-expanded="true"] .lab-history-closed {
+  .lab-history-toggle[aria-expanded="true"] .lab-history-closed,
+  .lab-collapse-toggle[aria-expanded="false"] .lab-toggle-open,
+  .lab-collapse-toggle[aria-expanded="true"] .lab-toggle-closed {
     display: none;
   }
 </style>
@@ -24,7 +26,7 @@
         </a>
       </li>
       <li class="breadcrumb-item active" aria-current="page">
-        {{ release.patient.name }} - {{ release.released_at|date:"d/m/Y H:i" }}
+        {{ release.patient.name }} - {{ released_at_display }}
       </li>
     </ol>
   </nav>
@@ -33,7 +35,10 @@
   <div class="d-none d-lg-flex justify-content-between align-items-center pt-3 pb-2 mb-3 border-bottom">
     <h1 class="h2 mb-0">
       <i class="bi bi-clipboard2-pulse text-medical-primary me-2" aria-hidden="true"></i>
-      Resultados Laboratoriais
+      {{ page_title }}
+      {% if modality_label %}
+      <span class="badge bg-info-subtle text-info-emphasis align-middle ms-2 fs-6">{{ modality_label }}</span>
+      {% endif %}
     </h1>
     <div class="btn-toolbar mb-2 mb-md-0">
       <div class="btn-group me-2">
@@ -57,7 +62,10 @@
   <div class="d-lg-none pt-3 pb-2 mb-3">
     <h1 class="h3 mb-3">
       <i class="bi bi-clipboard2-pulse text-medical-primary me-2" aria-hidden="true"></i>
-      Resultados Laboratoriais
+      {{ page_title }}
+      {% if modality_label %}
+      <span class="badge bg-info-subtle text-info-emphasis align-middle ms-2 fs-6">{{ modality_label }}</span>
+      {% endif %}
     </h1>
     <div class="mobile-action-buttons">
       <div class="btn-group-vertical btn-group-sm d-grid gap-1">
@@ -93,7 +101,7 @@
       <div class="row g-2">
         <div class="col-auto">
           <small class="text-muted">Liberação:</small>
-          <span class="fw-medium">{{ release.released_at|date:"d/m/Y H:i" }}</span>
+          <span class="fw-medium">{{ released_at_display }}</span>
         </div>
         <div class="col-auto">
           <small class="text-muted">Origem:</small>
@@ -101,8 +109,28 @@
         </div>
         <div class="col-12">
           <small class="text-muted">Criado por:</small>
-          <span class="fw-medium">Sistema — Laboratório</span>
+          <span class="fw-medium">{{ creator_display }}</span>
         </div>
+        {% if is_pol_v1 and release.category != "laboratory" and single_exam %}
+          {% if single_exam.received_at_display %}
+          <div class="col-auto">
+            <small class="text-muted">Recebimento:</small>
+            <span class="fw-medium">{{ single_exam.received_at_display }}</span>
+          </div>
+          {% endif %}
+          {% if single_exam.solicitation_id %}
+          <div class="col-auto">
+            <small class="text-muted">Solicitação:</small>
+            <span class="fw-medium">{{ single_exam.solicitation_id }}</span>
+          </div>
+          {% endif %}
+          {% if single_exam.service_unit %}
+          <div class="col-auto">
+            <small class="text-muted">Setor:</small>
+            <span class="fw-medium">{{ single_exam.service_unit }}</span>
+          </div>
+          {% endif %}
+        {% endif %}
         {% if release.last_content_update_at %}
         <div class="col-auto">
           <span class="badge bg-info text-dark">Atualizado em {{ release.last_content_update_at|date:"d/m/Y H:i" }}</span>
@@ -121,7 +149,124 @@
       </h2>
     </div>
     <div class="card-body">
-      {% if horizontal_layout %}
+      {% if is_pol_v1 %}
+        {% if release.category == "laboratory" %}
+          {% if horizontal_text %}
+          <p class="lab-horizontal-text mb-3" style="white-space: pre-wrap;">{{ horizontal_text }}</p>
+          {% endif %}
+          {% for exam in pol_exams %}
+          <div class="border rounded p-3 mb-3">
+            <h3 class="h6 fw-semibold mb-1">{{ exam.exam_name }}</h3>
+            <div class="d-flex flex-wrap gap-3 small text-muted mb-2">
+              {% if exam.received_at_display %}
+              <span>Recebido em: {{ exam.received_at_display }}</span>
+              {% endif %}
+              {% if exam.solicitation_id %}
+              <span>Solicitação: {{ exam.solicitation_id }}</span>
+              {% endif %}
+              {% if exam.service_unit %}
+              <span>Setor: {{ exam.service_unit }}</span>
+              {% endif %}
+              {% if exam.material %}
+              <span>Material: {{ exam.material }}</span>
+              {% endif %}
+              {% if exam.reported_by %}
+              <span>Laudado por: {{ exam.reported_by }}</span>
+              {% endif %}
+            </div>
+            {% if exam.analytes %}
+            <div class="table-responsive mb-2">
+              <table class="table table-sm table-striped align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th scope="col">Analito</th>
+                    <th scope="col">Resultado</th>
+                    <th scope="col">Referência</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for analyte in exam.analytes %}
+                  <tr>
+                    <td>
+                      {{ analyte.name }}
+                      {% if analyte.short_name and analyte.short_name != analyte.name %}
+                      <small class="text-muted">({{ analyte.short_name }})</small>
+                      {% endif %}
+                    </td>
+                    <td style="white-space: pre-wrap;">{{ analyte.formatted_value }}</td>
+                    <td class="text-muted">{{ analyte.reference_range|default:"—" }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% elif exam.report_text %}
+            <pre class="border rounded p-2 bg-light mb-2 small" style="white-space: pre-wrap;">{{ exam.report_text }}</pre>
+            {% endif %}
+            {% if exam.notes %}
+            <div class="small text-muted mb-2">
+              <strong>Observações:</strong>
+              <span style="white-space: pre-wrap;">{{ exam.notes }}</span>
+            </div>
+            {% endif %}
+            {% if exam.analytes and exam.report_text %}
+            <div>
+              <button type="button"
+                      class="btn btn-outline-secondary btn-sm lab-collapse-toggle"
+                      data-bs-toggle="collapse"
+                      data-bs-target="#lab-exam-report-{{ forloop.counter }}"
+                      aria-expanded="false"
+                      aria-controls="lab-exam-report-{{ forloop.counter }}">
+                <span class="lab-toggle-closed"><i class="bi bi-chevron-down me-1" aria-hidden="true"></i>Ver laudo original</span>
+                <span class="lab-toggle-open"><i class="bi bi-chevron-up me-1" aria-hidden="true"></i>Ocultar laudo original</span>
+              </button>
+              <div class="collapse mt-2" id="lab-exam-report-{{ forloop.counter }}">
+                <pre class="border rounded p-2 bg-light mb-0 small" style="white-space: pre-wrap;">{{ exam.report_text }}</pre>
+              </div>
+            </div>
+            {% endif %}
+          </div>
+          {% endfor %}
+        {% else %}
+          {% if single_exam %}
+          <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+            <span class="badge bg-secondary-subtle text-secondary-emphasis">{{ subtype_header }}</span>
+          </div>
+          <h3 class="h6 fw-semibold mb-2">{{ single_exam.exam_name }}</h3>
+          {% if single_exam.reported_by %}
+          <p class="small text-muted mb-2"><i class="bi bi-person-badge me-1" aria-hidden="true"></i>Laudado por: {{ single_exam.reported_by }}</p>
+          {% endif %}
+          {% if single_exam.diagnostic_impression %}
+          <div class="alert alert-info py-2 px-3 mb-2">
+            <div class="small fw-semibold mb-1">Impressão diagnóstica</div>
+            <div style="white-space: pre-wrap;">{{ single_exam.diagnostic_impression }}</div>
+          </div>
+          {% endif %}
+          {% if single_exam.notes %}
+          <div class="small text-muted mb-2">
+            <strong>Observações:</strong>
+            <span style="white-space: pre-wrap;">{{ single_exam.notes }}</span>
+          </div>
+          {% endif %}
+          {% if single_exam.report_text %}
+          <div>
+            <button type="button"
+                    class="btn btn-outline-secondary btn-sm lab-collapse-toggle"
+                    data-bs-toggle="collapse"
+                    data-bs-target="#lab-report-detail"
+                    aria-expanded="false"
+                    aria-controls="lab-report-detail">
+              <span class="lab-toggle-closed"><i class="bi bi-chevron-down me-1" aria-hidden="true"></i>Ver laudo completo</span>
+              <span class="lab-toggle-open"><i class="bi bi-chevron-up me-1" aria-hidden="true"></i>Ocultar laudo completo</span>
+            </button>
+            <div class="collapse mt-2" id="lab-report-detail">
+              <pre class="border rounded p-2 bg-light mb-0 small" style="white-space: pre-wrap;">{{ single_exam.report_text }}</pre>
+            </div>
+          </div>
+          {% endif %}
+          {% endif %}
+        {% endif %}
+      {% elif horizontal_layout %}
       <p class="lab-horizontal-text" style="white-space: pre-wrap;">{{ horizontal_text }}</p>
       {% else %}
       {% for group in groups %}
@@ -155,27 +300,67 @@
     </div>
     <div class="collapse" id="lab-revision-history">
       <div class="card-body">
-        {% for group in groups %}
-          {% if show_group_headers %}
-          <h3 class="h6 text-muted mt-3">{{ group.label }}</h3>
-          {% endif %}
-          {% for result in group.items %}
-          <h4 class="h6 mt-3">{{ result.current_name }}</h4>
+        {% if is_pol_v1 %}
+          {% for exam in pol_exams %}
+          <h4 class="h6 mt-3">{{ exam.exam_name }}</h4>
           <ul>
-            {% for revision in result.revisions.all %}
-            <li>
-              Revisão {{ revision.revision }}
-              {% if forloop.last %}<span class="badge bg-primary-subtle text-primary-emphasis">(atual)</span>{% else %}<span class="badge bg-secondary-subtle text-secondary-emphasis">(anterior)</span>{% endif %}:
-              {{ revision.name }}: <span style="white-space: pre-wrap;">{{ revision.value }}</span>
-              · publicada em {% if revision.published_at %}{{ revision.published_at|date:"d/m/Y H:i" }}{% else %}não informada{% endif %}
-              · importada em {{ revision.imported_at|date:"d/m/Y H:i" }}
-              · por {{ revision.actor.get_full_name }}
-              · liberação {{ release.released_at|date:"d/m/Y H:i" }}
+            {% for revision in exam.revisions %}
+            <li class="mb-2">
+              <div>
+                Revisão {{ revision.revision }}
+                {% if forloop.last %}<span class="badge bg-primary-subtle text-primary-emphasis">(atual)</span>{% else %}<span class="badge bg-secondary-subtle text-secondary-emphasis">(anterior)</span>{% endif %}:
+                {{ revision.exam_name }}
+                · publicada em {% if revision.published_at %}{{ revision.published_at|date:"d/m/Y H:i" }}{% else %}não informada{% endif %}
+                · importada em {{ revision.imported_at|date:"d/m/Y H:i" }}
+                · por {{ revision.actor_name }}
+                · liberação {{ revision.released_at_display }}
+              </div>
+              {% if revision.has_snapshot %}
+                {% if revision.analytes_summary %}
+                <div class="small" style="white-space: pre-wrap;">{{ revision.analytes_summary }}</div>
+                {% endif %}
+                {% if revision.diagnostic_impression %}
+                <div class="small" style="white-space: pre-wrap;"><strong>Impressão diagnóstica:</strong> {{ revision.diagnostic_impression }}</div>
+                {% endif %}
+                {% if revision.notes %}
+                <div class="small text-muted" style="white-space: pre-wrap;"><strong>Observações:</strong> {{ revision.notes }}</div>
+                {% endif %}
+                {% if revision.reported_by %}
+                <div class="small text-muted">Laudado por: {{ revision.reported_by }}</div>
+                {% endif %}
+                {% if revision.report_text %}
+                <pre class="border rounded p-2 bg-light mt-1 mb-0 small" style="white-space: pre-wrap;">{{ revision.report_text }}</pre>
+                {% endif %}
+              {% elif revision.value %}
+                <div class="small" style="white-space: pre-wrap;">{{ revision.value }}</div>
+              {% endif %}
             </li>
             {% endfor %}
           </ul>
           {% endfor %}
-        {% endfor %}
+        {% else %}
+          {% for group in groups %}
+            {% if show_group_headers %}
+            <h3 class="h6 text-muted mt-3">{{ group.label }}</h3>
+            {% endif %}
+            {% for result in group.items %}
+            <h4 class="h6 mt-3">{{ result.current_name }}</h4>
+            <ul>
+              {% for revision in result.revisions.all %}
+              <li>
+                Revisão {{ revision.revision }}
+                {% if forloop.last %}<span class="badge bg-primary-subtle text-primary-emphasis">(atual)</span>{% else %}<span class="badge bg-secondary-subtle text-secondary-emphasis">(anterior)</span>{% endif %}:
+                {{ revision.name }}: <span style="white-space: pre-wrap;">{{ revision.value }}</span>
+                · publicada em {% if revision.published_at %}{{ revision.published_at|date:"d/m/Y H:i" }}{% else %}não informada{% endif %}
+                · importada em {{ revision.imported_at|date:"d/m/Y H:i" }}
+                · por {{ revision.actor.get_full_name }}
+                · liberação {{ released_at_display }}
+              </li>
+              {% endfor %}
+            </ul>
+            {% endfor %}
+          {% endfor %}
+        {% endif %}
       </div>
     </div>
   </div>

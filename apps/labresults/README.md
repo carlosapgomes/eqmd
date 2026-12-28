@@ -1,125 +1,100 @@
-# Laboratório — resultados importados, bootstrap, revisões e comando (S1–S4)
+# Laboratório e Exames (`pol-v1`) — resultados, revisões e sync
 
-Superfície entregue até o slice S4 (`lab-004`): modelo de resultado agrupado
-(tipo 4), autoria técnica, seleção local de pacientes internados, cliente
-validado do hgproxy, bootstrap da liberação mais recente, consumo incremental de
-`/laboratory-changes`, enriquecimento de grupos omitidos, aplicação atômica de
-revisões no mesmo card, comando periódico `sync_lab_results`, simulação
-`--dry-run`, advisory lock no PostgreSQL, exemplo de cron suspenso e runbook
-operacional.
+Superfície entregue até o ciclo `pol-v1` (`adapt-hgproxy-pol-v1-exam-sync`):
+modelo de liberação agrupada por categoria (tipo 4 único,
+`Event.EXAM_RESULT_EVENT = 4`), autoria técnica, seleção local de pacientes
+internados, cliente HTTP validado para `pol-v1` com filtros opcionais de
+categoria e modalidade, bootstrap enxuto por categoria, consumo incremental de
+`/laboratory-changes`, enriquecimento restrito a `laboratory`, reconciliação por
+`content_hash` e refinamento de `released_at` em `revision + 1`, apresentação
+híbrida e por subtipo, comando periódico `sync_lab_results`, comando explícito
+`reset_lab_sync_cursors --confirm`, simulação `--dry-run`, advisory lock no
+PostgreSQL, exemplo de cron suspenso e runbook de cutover Opção B.
 
-## O que existe (S1–S4)
+## Arquitetura `pol-v1` e compatibilidade `natural-v1`
 
+- **Contratos e decoder (`contracts.py`, `services/schema.py`,
+  `services/client.py`):**
+  - `RemoteRevisionItem` e `RemoteAnalyte` representam o contrato atômico
+    `pol-v1` (`identity_mode`, `source_key`, `solicitation_id`, `item_seq`,
+    `category` em `{laboratory, imaging, pathology, other}`, `modality` em
+    `{usg, ct, xray, mri, echo}`, `service_unit`, `material`, `status`,
+    `origin`, `order_date`, `received_at`, `released_at_precision` em
+    `{minute, date}`, `analytes[]`, `report_text`, `diagnostic_impression`,
+    `notes`, `reported_by`, `content_hash`).
+  - `services/schema.py` valida `order_date`, `content_hash` (64 hex) e
+    enumerações fechadas; registros legados `natural-v1` continuam aceitos por
+    `_parse_natural_v1_item` para compatibilidade histórica.
+  - `HgproxyLaboratoryClient` aceita filtros opcionais `category` e `modality`
+    em `/laboratory-results`.
+- **Persistência e agrupamento por categoria (`models/releases.py`,
+  `models/revisions.py`, `migrations/0005_pol_v1_models.py`):**
+  - `LaboratoryRelease` usa `group_key` único por `(integration, patient,
+group_key)` via `compute_group_key(category, released_at,
+external_result_id)`: `lab:<utc_iso>` para `laboratory` (e `natural-v1`) e
+    `item:<uuid>` para `imaging`, `pathology` e `other`, evitando colisões de
+    timestamp entre categorias sem criar novos `Event.event_type`.
+  - `LaboratoryResult` mantém `identity_mode="natural-v1"` para linhas
+    históricas e armazena os campos `pol-v1` (`analytes`, `report_text`,
+    `diagnostic_impression`, `notes`, `reported_by`, `content_hash`, etc.).
+  - `LaboratoryResultRevision` persiste `content_hash` e `payload_snapshot`
+    imutável para revisões `pol-v1`.
 - **Identidade técnica (`services/actors.py`):** `Sistema — Laboratório`
   (`system-laboratory`), inativa, sem senha utilizável e sem privilégios;
   provisionada apenas em execuções com escrita autorizada por
   `ensure_laboratory_integration` e consultada sem escrita via
   `get_laboratory_integration`.
-- **Materialização e revisões (`services/materialization.py`,
-  `services/releases.py`):** `materialize_release(patient, released_at, items)`
-  e `materialize_release_with_stats(...)` vivem em `services/materialization.py`
-  (reexportados por `services/releases.py`) para criar o grupo inicial, enquanto
-  `apply_incremental_page_changes(...)` atualiza o mesmo card
-  (`LaboratoryRelease`/`LaboratoryReleaseEvent`) em correções ou itens
-  adicionais sem criar segundo evento nem alterar `created_at` ou
-  `released_at`. Mudanças reais pós-criação registram `last_content_update_at`
-  e invalidam caches do paciente apenas após `commit`; reentregas idênticas não
-  alteram o carimbo. Regras puras de associação e revisão são compartilhadas
-  por `decide_existing_revision` e `check_immutable_association`.
-- **Classificação clínica opcional e apresentação agrupada (`contracts.py`,
-  `models/releases.py`, `services/presentation.py`, `views.py`,
-  `templates/labresults/release_detail.html`):**
-  - `RemoteRevisionItem` aceita `exam_group`, `exam_group_label`,
-    `exam_group_order` e `exam_item_order` como campos opcionais (`None`), fora
-    da igualdade do dataclass. `LaboratoryResult` persiste as quatro colunas
-    nullable na projeção atual (`0003_laboratoryresult_clinical_group.py`);
-    `LaboratoryResultRevision` não armazena classificação.
-  - Trade-off de classificação obsoleta: a classificação é metadado de
-    apresentação fornecido pela origem (sem catálogo local e sem backfill) e
-    só é reescrita junto de `current_name`/`current_value` em revisões com
-    mudança de conteúdo. Reentrega idêntica reclassificada é `unchanged` (sem
-    erro e sem `last_content_update_at`), aceitando-se eventual grupo antigo até
-    nova revisão clínica (impacto puramente cosmético).
-  - `presentation.py` expõe `CARD_INLINE_ITEM_LIMIT = 4`, `group_sort_key`,
-    `group_items`, `render_result_lines` e `render_release_lines` como chave e
-    renderizador únicos para `build_copy_text`, `attach_lab_presentation`
-    (`event.lab_items`, `event.lab_groups`, `event.lab_collapsed`,
-    `event.lab_summary`, `event.lab_copy_text`) e `release_detail` (`groups`,
-    `copy_text`, botão "Copiar resultados").
-  - Formato da cópia e detalhe: cabeçalho `Resultados laboratoriais — ...`,
-    seções `[Grupo]` na ordem clínica com ausente/`NULL`/whitespace agrupado em
-    `"Outros"` (`999`) por último, e cabeçalho de grupo suprimido quando há
-    apenas um grupo. O detalhe segue o layout comum das páginas de detalhe
-    (breadcrumb para a timeline, "Voltar", contexto do paciente, metadados da
-    liberação, cartão "Resultados atuais"); o histórico de revisões fica em um
-    cartão Bootstrap Collapse fechado por padrão (`#lab-revision-history`,
-    sem JavaScript), seguindo o grupo/posição atuais sem atribuir grupo às
-    revisões individuais.
-  - Card colapsável na timeline (layout agrupado): liberações com até `4`
-    itens atuais renderizam `event.lab_groups` inline (idêntico ao detalhe);
-    acima de `4` itens (`event.lab_collapsed=True`), a lista abre dentro de
-    um Bootstrap Collapse fechado por padrão (`#lab-items-<event.pk>`,
-    `aria-expanded` e `aria-controls` sem JavaScript adicional), exibindo
-    `event.lab_summary` (`"N resultados · Rótulo1, Rótulo2"` na ordem
-    clínica) e mantendo "Ver detalhes", "Copiar resultados" (com o texto
-    completo em `data-content`, independente da expansão), badge
-    `Atualizado em…`, escrita/restauração humanas bloqueadas e fallback
-    neutro legado tipo 4 fora do collapse. No layout horizontal, o mesmo
-    Collapse e as mesmas ações fora dele valem, mas o colapso é decidido por
-    `CARD_HORIZONTAL_CHAR_LIMIT = 110`: a linha visível é um único
-    `.lab-horizontal-text` com `white-space: pre-wrap` quando
-    `len(event.lab_horizontal_text) <= 110`; acima disso,
-    `event.lab_collapsed=True` e `event.lab_summary` é só a contagem
-    (`"N resultados"`/`"1 resultado"`, sem rótulos de grupo nem `·`). No ramo
-    horizontal colapsado, a partir de `992px` de largura o texto é sempre
-    visível e o botão e o resumo ficam ocultos, somente por CSS
-    (`lab-horizontal-collapse`, `lab-horizontal-toggle` e
-    `lab-horizontal-summary`), sem JavaScript.
-- **Nome curto da origem e layout horizontal (`contracts.py`,
-  `models/releases.py`, `services/presentation.py`, `views.py`,
-  `templates/labresults/release_detail.html`):**
-  - `RemoteRevisionItem` aceita `exam_short_name` como campo opcional (`None`
-    quando o hgproxy não o envia), fora da igualdade do dataclass;
-    `LaboratoryResult` persiste a coluna nullable `exam_short_name`
-    (`0004_laboratoryresult_exam_short_name.py`) somente na projeção atual;
-    `LaboratoryResultRevision` não a armazena.
-  - O nome curto é metadado de apresentação fornecido pela origem: não há
-    tabela local de abreviações, nenhuma inferência no EquipeMed e nenhum
-    backfill de linhas já importadas (que permanecem `NULL`). É congelado na
-    escrita como a classificação: só é reescrito junto de
-    `current_name`/`current_value` quando há atualização de conteúdo;
-    reentrega idêntica com nome curto diferente é `unchanged`, sem erro,
-    sem regravação e sem `last_content_update_at`.
-  - Cada liberação usa exatamente um layout: **horizontal** quando tem ao
-    menos um item atual e todos têm `exam_short_name` não nulo; caso
-    contrário, **agrupado** (uma única linha com `NULL` degrada a liberação
-    inteira, sem mistura). No layout horizontal os itens formam uma única
-    sequência na ordem clínica compartilhada, sem títulos de grupo, cada um
-    como `Rótulo: valor`, unidos por ponto-e-vírgula seguido de espaço e
-    terminados por `;` — `result_label`
-    usa o nome curto quando ele tem algum caractere não-espaço e, senão, o
-    nome completo (`current_name`); um nome curto igual ao nome completo
-    aparece com esse texto. Valores seguem verbatim, inclusive com quebra
-    de linha, `;` e marcação.
-  - O texto de cópia mantém o cabeçalho
-    `Resultados laboratoriais — dd/mm/aaaa hh:mm` e, no layout horizontal,
-    ganha a sequência de itens como segunda linha. `attach_lab_presentation`
-    anexa `event.lab_horizontal` e `event.lab_horizontal_text` (a linha de
-    itens, sem cabeçalho) e mantém `event.lab_copy_text` pelo mesmo
-    renderizador; o botão de copiar entrega o texto do layout da liberação
-    nos dois layouts. No card da timeline, o layout horizontal renderiza a
-    linha em um único `.lab-horizontal-text` (`white-space: pre-wrap`), sem
-    títulos de grupo nem lista, colapsado no Bootstrap Collapse existente
-    somente quando a linha excede `CARD_HORIZONTAL_CHAR_LIMIT = 110`
-    caracteres (110 visível, 111 colapsado), com resumo só com a contagem e,
-    a partir de `992px`, o texto colapsado sempre visível com botão e resumo
-    ocultos por CSS, sem JavaScript;
-    o layout agrupado mantém o limite de `CARD_INLINE_ITEM_LIMIT = 4` itens
-    e o resumo com os grupos. `release_detail` entrega
-    `horizontal_layout`/`horizontal_text`: "Resultados atuais" mostra um
-    único `.lab-horizontal-text` quando horizontal; o histórico de revisões
-    permanece agrupado, com títulos quando há mais de um grupo e com os
-    nomes completos.
+- **Reconciliação, bootstrap por categoria e enriquecimento
+  (`services/materialization.py`, `services/releases.py`,
+  `services/bootstrap.py`, `services/enrichment.py`, `services/preview.py`):**
+  - `decide_existing_revision` compara `content_hash` em itens `pol-v1`
+    (detectando `revision_payload_conflict` e atualizações reais vs.
+    `unchanged`) e preserva a comparação `(name, value, published_at)` para
+    `natural-v1`.
+  - `check_immutable_association` mantém `patient` imutável e permite
+    refinamento de `released_at`/`released_at_precision` em `revision + 1`:
+    exames individuais atualizam o card/evento no lugar; itens `laboratory`
+    reagrupam para o `group_key` de destino (atualizando no lugar quando único
+    ou soft-deletando o evento esvaziado).
+  - `services/bootstrap.py` mantém o bootstrap enxuto ("daqui para frente")
+    por categoria: importa o grupo `laboratory` mais recente e, se presentes
+    após a admissão, o exame mais recente de `imaging`, `pathology` e `other`.
+  - `services/enrichment.py` consulta `/laboratory-results?category=laboratory`
+    apenas para itens `created` com `category == "laboratory"`.
+  - `services/preview.py` simula em memória indexada por `group_key` sem
+    persistir estado, eventos ou caches.
+- **Apresentação híbrida e por subtipo (`services/presentation.py`,
+  `views.py`, `event_card_labresult.html`, `release_detail.html`):**
+  - **Legado `natural-v1`:** mantém inalterados os modos agrupado e horizontal
+    anteriores (`Resultados laboratoriais — ...`, `CARD_INLINE_ITEM_LIMIT = 4`,
+    `CARD_HORIZONTAL_CHAR_LIMIT = 110`).
+  - **`pol-v1` `laboratory` (híbrido):** `render_pol_horizontal_line` ordena
+    `analytes[]` pela sequência clínica fechada de 9 grupos (`hemograma`,
+    `leucograma`, `coagulograma`, `eletrolitos`, `funcao_renal`,
+    `perfil_hepatico`, `gasometria`, `bioquimica_outros`, `outros`) e `order`,
+    anexando `unit` apenas quando não nulo. Exames com `analytes == []`
+    renderizam `report_text` escapado em `<pre>` abaixo da linha horizontal,
+    junto de `notes`. O detalhe exibe o resumo horizontal no topo,
+    detalhamento por exame (metadados, tabela de analitos com referência,
+    `report_text` colapsável) e histórico de revisões (`payload_snapshot`)
+    colapsado por padrão.
+  - **`pol-v1` `imaging`, `pathology` e `other`:** card e detalhe exibem
+    cabeçalho de subtipo (`Bioimagem — <MODALIDADE>`, `Anatomia Patológica`,
+    `Outros`), badge de modalidade (em `imaging`), `exam_name`, `reported_by`
+    (omitido quando `None`), `diagnostic_impression` em destaque, `notes` e
+    `report_text` completo em Bootstrap 5.3 Collapse (sem JavaScript próprio).
+  - **Precisão `date`:** `released_at_precision == "date"` formata datas como
+    `DD/MM/YYYY` sem `00:00` no card, na cópia e no detalhe.
+  - **Paridade de cópia:** `build_copy_text` e `attach_lab_presentation` usam o
+    mesmo renderizador `render_release_lines` para card e página de detalhe.
+- **Reset de cursores para cutover (`management/commands/reset_lab_sync_cursors.py`):**
+  - `reset_lab_sync_cursors --confirm [--patient UUID]` retorna
+    `LaboratorySyncState` à fase `BOOTSTRAP`, limpa `changes_cursor`,
+    incrementa `generation` e registra `last_attempt_status="cutover_reset"`
+    sem apagar dados clínicos (`LaboratoryRelease*`, `LaboratoryResult*`).
+  - Execuções globais (sem `--patient`) adquirem `IntegrationAdvisoryLock`;
+    sem `--confirm`, o comando recusa mutações. Em runtime, HTTP 400
+    `invalid_cursor` continua falhando como `cursor_invalid` sem auto-reset.
 - **Seleção local (`services/selection.py`):** seleciona exclusivamente
   pacientes não soft-deleted com `status=INPATIENT` no EquipeMed (sem
   dependência do censo remoto), exige admissão ativa única (`B` válido),
@@ -175,49 +150,55 @@ node --test scripts/tests/test_laboratory_cron.mjs
 node --test scripts/tests/test_laboratory_browser_harness.mjs
 ```
 
-O harness de browser (`scripts/tests/laboratory_browser.mjs`) roda cinco
+O harness de browser (`scripts/tests/laboratory_browser.mjs`) roda seis
 cenários em Chrome real e banco efêmero exclusivo por run (`initial`,
-`correction`, `command`, `collapse` e `horizontal`). Os quatro primeiros usam
-liberações sem nome curto e provam o layout agrupado; o cenário `horizontal`
-(`laboratory_browser/scenarios_horizontal.mjs`, estágio
-`materialize-horizontal-releases` em `tests/browser_horizontal_fixture.py`)
-materializa pelas vias reais de sync uma liberação curta (linha de até
-110 caracteres, dentro de `CARD_HORIZONTAL_CHAR_LIMIT`) e uma longa — a
-liberação-referência do owner, 17 itens com linha de ~172 caracteres, que
-excede 110, colapsa em largura móvel e fica visível no desktop pela regra
-CSS a partir de `992px` — ambas com `exam_short_name`, e confere no
-card, no detalhe e na cópia os dois layouts, além de registrar a medição de
-linhas da linha horizontal a 360×800 e 1280×800 em
-`result.horizontal.measurements`.
+`correction`, `command`, `collapse`, `horizontal` e `pol-v1`). Os cinco
+primeiros preservam a regressão do formato `natural-v1` (agrupado,
+colapsável e horizontal); o cenário `pol-v1`
+(`laboratory_browser/scenarios_pol_v1.mjs`, estágio `materialize-pol-v1` em
+`tests/browser_pol_v1_fixture.py`, despachado por `tests/browser_fixture.py`)
+materializa por bootstrap e sync incremental uma liberação híbrida `laboratory`
+com precisão `date` (analitos ordenados nos grupos clínicos + exame com
+`analytes == []` e fallback `report_text`), um exame `imaging`
+(`modality="ct"`, `diagnostic_impression`, `reported_by`, `report_text`
+colapsável) e atualizações `revision + 1` com `content_hash` e refinamento de
+`released_at`, conferindo card, detalhe, histórico e paridade de cópia.
 
 ## Plano de divisão de arquivos (> 300 linhas)
 
-- `contracts.py` (265 linhas): mantém DTOs, erros, `JsonDict`, constantes,
-  `HgproxyClientConfig` e `HttpResponse`; os decodificadores JSON (`_parse_*`,
-  `_req_*`, `_opt_*`) e os parsers públicos foram extraídos para
-  `services/schema.py` (234 linhas) na emenda E1 desta change, e contratos
-  continuam reexportando `parse_snapshot_page`/`parse_feed_page` por wrappers
-  com import local (sem import circular).
-- `services/releases.py` (371 linhas), `services/checkpoints.py` (406 linhas)
-  e `services/preview.py` (410 linhas): materialização inicial extraída para
-  `services/materialization.py` (167 linhas); separar preview bootstrap vs
-  incremental se novas responsabilidades surgirem.
-- `tests/helpers.py` (444 linhas), `tests/browser_fixture.py` (450 linhas),
+- `contracts.py` (313 linhas) e `services/schema.py` (328 linhas): `contracts.py`
+  mantém DTOs, erros, `JsonDict`, constantes e `HgproxyClientConfig`, enquanto
+  decodificadores e validação `pol-v1`/`natural-v1` vivem em `services/schema.py`.
+- `services/client.py` (312 linhas), `services/materialization.py` (366 linhas),
+  `services/checkpoints.py` (422 linhas), `services/preview.py` (594 linhas),
+  `services/presentation.py` (785 linhas) e `services/releases.py` (867 linhas):
+  extrair renderização `pol-v1` vs. `natural-v1` de `services/presentation.py`,
+  reagrupamento/revisão `pol-v1` de `services/releases.py` e simulação por
+  categoria de `services/preview.py` para módulos dedicados no próximo ciclo de
+  refatoração.
+- `tests/helpers.py` (573 linhas), `tests/browser_fixture.py` (450 linhas),
+  `tests/browser_pol_v1_fixture.py` (416 linhas),
+  `tests/test_horizontal_presentation.py` (302 linhas),
   `tests/test_presentation_grouping.py` (335 linhas),
-  `tests/test_client.py` (363 linhas), `tests/test_bootstrap.py` (446 linhas),
-  `tests/test_incremental.py` (448 linhas), `tests/test_revision_history.py`
-  (432 linhas), `tests/test_command.py` (< 450 linhas) e
-  `scripts/tests/laboratory_browser/scenarios.mjs` (412 linhas): `tests/browser_grouping_fixture.py`,
-  `tests/browser_horizontal_fixture.py` (291 linhas) e
-  `laboratory_browser/scenarios_collapse.mjs`,
-  `laboratory_browser/scenarios_horizontal.mjs` (246 linhas) extraídos,
-  respectivamente, em S2 do agrupamento e em S3 do formato horizontal; dividir por
-  subdomínio (`tests/grouping_helpers.py`, `tests/test_card_collapse.py`,
-  `test_command_dry_run.py`, `test_command_errors.py`) quando novos casos ou
-  cenários forem incluídos.
-- `scripts/tests/test_laboratory_browser_harness.mjs` (322 linhas): testes
-  unitários do runtime do harness, da CLI e do oráculo
-  `buildExpectedCopyText`; dividir por subdomínio (por exemplo,
-  `test_laboratory_browser_runtime.mjs` para preflight/teardown e
-  `test_laboratory_browser_oracle.mjs` para o oráculo) quando novos casos
-  forem incluídos.
+  `tests/test_concurrency.py` (392 linhas), `tests/test_card_horizontal.py`
+  (429 linhas), `tests/test_release_detail_layout.py` (463 linhas),
+  `tests/test_presentation.py` (575 linhas), `tests/test_revision_history.py`
+  (614 linhas), `tests/test_models.py` (651 linhas), `tests/test_client.py`
+  (695 linhas), `tests/test_bootstrap.py` (786 linhas),
+  `tests/test_incremental.py` (837 linhas) e `tests/test_command.py`
+  (1120 linhas): `tests/browser_grouping_fixture.py` (235 linhas),
+  `tests/browser_horizontal_fixture.py` (295 linhas) e
+  `tests/browser_pol_v1_fixture.py` (416 linhas) mantêm os cenários de browser
+  desacoplados por subdomínio; dividir suítes, `helpers.py` por categoria
+  (`pol-v1` vs. `natural-v1`) e extrair os builders de payload de
+  `browser_pol_v1_fixture.py` quando novos casos forem adicionados.
+- `scripts/tests/laboratory_browser/scenarios_pol_v1.mjs` (320 linhas),
+  `scripts/tests/laboratory_browser/runtime.mjs` (329 linhas),
+  `scripts/tests/laboratory_browser/scenarios.mjs` (412 linhas) e
+  `scripts/tests/test_laboratory_browser_harness.mjs` (427 linhas):
+  `scenarios_collapse.mjs` (132 linhas), `scenarios_horizontal.mjs` (246 linhas)
+  e `scenarios_pol_v1.mjs` (320 linhas) já isolam cada cenário; extrair helpers
+  de verificação de card/detalhe de `scenarios_pol_v1.mjs` e dividir
+  `test_laboratory_browser_harness.mjs` por subdomínio
+  (`test_laboratory_browser_runtime.mjs` e `test_laboratory_browser_oracle.mjs`)
+  quando novos casos forem incluídos.

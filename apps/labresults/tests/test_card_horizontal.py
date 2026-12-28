@@ -230,3 +230,200 @@ class CardHorizontalTests(TestCase):
         assert match is not None
         self.assertEqual(unescape(match.group(1)), build_copy_text(release))
         self.assertIn(hostile_value, unescape(match.group(1)))
+
+
+class PolV1HybridCardTests(TestCase):
+    doctor: EqmdCustomUser
+    patient: Patient
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("pol-card-doc")
+        cls.patient = make_patient(cls.doctor)
+
+    def _pol_lab_item(
+        self, name: str, analytes: list[dict[str, object]], **extra: object
+    ):
+        import uuid as _uuid
+
+        item: dict[str, object] = {
+            "external_result_id": _uuid.uuid4(),
+            "name": name,
+            "value": "",
+            "revision": 1,
+            "identity_mode": "pol-v1",
+            "category": "laboratory",
+            "source_key": f"900_{name}",
+            "solicitation_id": "900",
+            "item_seq": 1,
+            "service_unit": "BANCADA",
+            "material": "SANGUE",
+            "status": "LI",
+            "origin": "Internação",
+            "order_date": RELEASED_AT.date(),
+            "received_at": RELEASED_AT,
+            "released_at_precision": "minute",
+            "analytes": analytes,
+            "report_text": f"Relatório {name}",
+            "diagnostic_impression": None,
+            "notes": None,
+            "reported_by": "BIOQ - CRF 123",
+            "content_hash": "b" * 64,
+        }
+        item.update(extra)
+        return item
+
+    def test_pol_v1_laboratory_9_group_clinical_order_and_unit_rules(self) -> None:
+        from apps.labresults.tests.helpers import make_analyte_payload
+
+        analytes = [
+            make_analyte_payload(
+                name="Out",
+                short_name="Out",
+                value_text="1",
+                unit=None,
+                group="outros",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="Bioq",
+                short_name="Bioq",
+                value_text="2",
+                unit="mg/dL",
+                group="bioquimica_outros",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="pH",
+                short_name="pH",
+                value_text="7,38",
+                unit=None,
+                group="gasometria",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="TGO",
+                short_name="TGO",
+                value_text="25",
+                unit="U/L",
+                group="perfil_hepatico",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="Cr",
+                short_name="Cr",
+                value_text="1,1",
+                unit="mg/dL",
+                group="funcao_renal",
+                order=2,
+            ),
+            make_analyte_payload(
+                name="Ur",
+                short_name="Ur",
+                value_text="30",
+                unit="mg/dL",
+                group="funcao_renal",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="Na",
+                short_name="Na",
+                value_text="138",
+                unit="mEq/L",
+                group="eletrolitos",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="RNI",
+                short_name="RNI",
+                value_text="1,0",
+                unit=None,
+                group="coagulograma",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="Linf",
+                short_name="Linf",
+                value_text="24% / 1850 /mm³",
+                unit=None,
+                group="leucograma",
+                order=1,
+            ),
+            make_analyte_payload(
+                name="Hb",
+                short_name="Hb",
+                value_text="12,4",
+                unit="g/dL",
+                group="hemograma",
+                order=1,
+            ),
+        ]
+        release = materialize_release(
+            self.patient,
+            RELEASED_AT,
+            [self._pol_lab_item("PAINEL", analytes)],
+        )
+        events = list(Event.objects.select_subclasses().filter(patient=self.patient))
+        with self.assertNumQueries(3):
+            attach_lab_presentation(events)
+        expected_line = (
+            "Hb: 12,4 g/dL; Linf: 24% / 1850 /mm³; RNI: 1,0; Na: 138 mEq/L; "
+            "Ur: 30 mg/dL; Cr: 1,1 mg/dL; TGO: 25 U/L; pH: 7,38; Bioq: 2 mg/dL; Out: 1;"
+        )
+        self.assertEqual(events[0].lab_horizontal_text, expected_line)
+        self.assertTrue(events[0].lab_horizontal)
+        self.assertTrue(events[0].lab_collapsed)
+        self.assertIn(expected_line, build_copy_text(release))
+
+    def test_pol_v1_hybrid_card_and_copy_text_with_fallback_and_notes(self) -> None:
+        from apps.labresults.tests.helpers import make_analyte_payload
+
+        structured = self._pol_lab_item(
+            "HEMOGRAMA",
+            [
+                make_analyte_payload(
+                    name="Hemoglobina",
+                    short_name="Hb",
+                    value_text="12,4",
+                    unit="g/dL",
+                    group="hemograma",
+                    order=1,
+                )
+            ],
+            item_seq=1,
+            notes="Amostra sem hemólise.",
+        )
+        unstructured = self._pol_lab_item(
+            "UROCULTURA",
+            [],
+            item_seq=2,
+            report_text="<b>Cultura</b> negativa após 48h.",
+            notes="Sem crescimento.",
+        )
+        release = materialize_release(
+            self.patient, RELEASED_AT, [structured, unstructured]
+        )
+        self.client.force_login(self.doctor)
+        timeline_html = self.client.get(
+            reverse(TIMELINE_URL, kwargs={"patient_id": self.patient.pk})
+        ).content.decode()
+        event_pk = LaboratoryReleaseEvent.objects.get(release=release).pk
+        card_start = timeline_html.index(f'aria-labelledby="event-{event_pk}-title"')
+        card = timeline_html[card_start : timeline_html.index("</article>", card_start)]
+
+        self.assertIn("Laboratório", card)
+        self.assertIn("Hb: 12,4 g/dL;", card)
+        self.assertIn("UROCULTURA", card)
+        self.assertIn("&lt;b&gt;Cultura&lt;/b&gt; negativa após 48h.", card)
+        self.assertNotIn("<b>Cultura</b>", card)
+        self.assertIn("Amostra sem hemólise.", card)
+        self.assertIn("Sem crescimento.", card)
+
+        detail_html = self.client.get(
+            reverse("labresults:release_detail", kwargs={"pk": event_pk})
+        ).content.decode()
+        card_match = re.search(r'data-content="([^"]*)"', card)
+        detail_match = re.search(r'data-content="([^"]*)"', detail_html)
+        assert card_match is not None and detail_match is not None
+        self.assertEqual(unescape(card_match.group(1)), unescape(detail_match.group(1)))
+        self.assertEqual(unescape(card_match.group(1)), build_copy_text(release))

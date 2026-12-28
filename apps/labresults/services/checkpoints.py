@@ -138,24 +138,6 @@ def _apply_attempt_metadata(
         )
 
 
-def _to_release_items(items: Sequence[RemoteRevisionItem]) -> list[dict[str, object]]:
-    return [
-        {
-            "external_result_id": item.id,
-            "name": item.exam_name,
-            "value": item.value_text,
-            "revision": item.revision,
-            "published_at": item.published_at,
-            "exam_group": item.exam_group,
-            "exam_group_label": item.exam_group_label,
-            "exam_group_order": item.exam_group_order,
-            "exam_item_order": item.exam_item_order,
-            "exam_short_name": item.exam_short_name,
-        }
-        for item in items
-    ]
-
-
 def _finalize_ready_state(
     state: LaboratorySyncState,
     *,
@@ -172,20 +154,46 @@ def _finalize_ready_state(
     state.save()
 
 
-def _persist_release_group(
+def _persist_release_groups(
     patient: Patient,
-    selected_released_at: datetime | None,
-    selected_items: Sequence[RemoteRevisionItem],
+    selected_groups: Sequence[tuple[datetime, Sequence[RemoteRevisionItem]]],
 ) -> tuple[int | None, UUID | None, PageApplyStats, str]:
-    if selected_released_at is None:
+    if not selected_groups:
         return None, None, PageApplyStats(), "empty_ready"
-    release, stats = materialize_release_with_stats(
-        patient, selected_released_at, _to_release_items(selected_items)
+    first_release_id: int | None = None
+    first_event_id: UUID | None = None
+    created_items = 0
+    updated_items = 0
+    unchanged_items = 0
+    created_releases = 0
+    updated_releases = 0
+    for group_released_at, group_items in selected_groups:
+        release, stats = materialize_release_with_stats(
+            patient, group_released_at, group_items
+        )
+        if first_release_id is None:
+            first_release_id = release.pk
+            first_event_id = LaboratoryReleaseEvent.objects.values_list(
+                "pk", flat=True
+            ).get(release=release)
+        created_items += stats.created_items
+        updated_items += stats.updated_items
+        unchanged_items += stats.unchanged_items
+        created_releases += stats.created_releases
+        updated_releases += stats.updated_releases
+    total_stats = PageApplyStats(
+        created_items=created_items,
+        updated_items=updated_items,
+        unchanged_items=unchanged_items,
+        created_releases=created_releases,
+        updated_releases=updated_releases,
     )
-    event_id = LaboratoryReleaseEvent.objects.values_list("pk", flat=True).get(
-        release=release
+    return (
+        first_release_id,
+        first_event_id,
+        total_stats,
+        bootstrap_mutation_status(total_stats),
     )
-    return release.pk, event_id, stats, bootstrap_mutation_status(stats)
 
 
 def _persist_commit(
@@ -194,11 +202,10 @@ def _persist_commit(
     *,
     changes_cursor: str,
     meta: LaboratoryMeta,
-    selected_released_at: datetime | None,
-    selected_items: Sequence[RemoteRevisionItem],
+    selected_groups: Sequence[tuple[datetime, Sequence[RemoteRevisionItem]]],
 ) -> BootstrapOutcome:
-    release_id, event_id, stats, outcome_status = _persist_release_group(
-        patient, selected_released_at, selected_items
+    release_id, event_id, stats, outcome_status = _persist_release_groups(
+        patient, selected_groups
     )
     _finalize_ready_state(
         state, changes_cursor=changes_cursor, status=outcome_status, meta=meta
@@ -236,10 +243,12 @@ def commit_bootstrap_result(
     expected_generation: int,
     changes_cursor: str,
     meta: LaboratoryMeta,
-    selected_released_at: datetime | None,
-    selected_items: Sequence[RemoteRevisionItem],
+    selected_groups: Sequence[tuple[datetime, Sequence[RemoteRevisionItem]]]
+    | None = None,
+    selected_released_at: datetime | None = None,
+    selected_items: Sequence[RemoteRevisionItem] = (),
 ) -> BootstrapOutcome:
-    """Revalidate context under locks and atomically commit release + cursor."""
+    """Revalidate context under locks and atomically commit releases + cursor."""
     locked = _lock_and_revalidate(context, state_id, expected_generation)
     if locked is None:
         return BootstrapOutcome(
@@ -251,13 +260,19 @@ def commit_bootstrap_result(
     integration = ensure_laboratory_integration()
     if integration.pk != attrgetter("integration_id")(state):
         raise LabConcurrencyError("integration_mismatch")
+    resolved_groups: Sequence[tuple[datetime, Sequence[RemoteRevisionItem]]]
+    if selected_groups is not None:
+        resolved_groups = selected_groups
+    elif selected_released_at is not None:
+        resolved_groups = ((selected_released_at, selected_items),)
+    else:
+        resolved_groups = ()
     return _persist_commit(
         patient,
         state,
         changes_cursor=changes_cursor,
         meta=meta,
-        selected_released_at=selected_released_at,
-        selected_items=selected_items,
+        selected_groups=resolved_groups,
     )
 
 

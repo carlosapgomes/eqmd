@@ -604,3 +604,183 @@ class BootstrapContextRevalidationTests(TestCase):
         state = LaboratorySyncState.objects.get(patient=patient)
         self.assertEqual(state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
         self.assertEqual(state.last_error_code, "")
+
+
+class PolV1PerCategoryBootstrapTests(TestCase):
+    doctor: EqmdCustomUser
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("pol-boot-doctor")
+
+    def test_bootstrap_imports_newest_lab_and_newest_per_non_lab_category(
+        self,
+    ) -> None:
+        from apps.labresults.tests.helpers import make_pol_revision_payload
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00901", admission_datetime=B0
+        )
+        t1 = B0 + timedelta(hours=1)
+        t2 = B0 + timedelta(hours=2)
+        t3 = B0 + timedelta(hours=3)
+        lab_old_id = uuid.uuid4()
+        lab_new_1_id = uuid.uuid4()
+        lab_new_2_id = uuid.uuid4()
+        img_old_id = uuid.uuid4()
+        img_new_id = uuid.uuid4()
+        path_id = uuid.uuid4()
+        other_id = uuid.uuid4()
+
+        p1 = _snap(
+            "901",
+            [
+                make_pol_revision_payload(
+                    record="901",
+                    category="laboratory",
+                    exam_name="UREIA",
+                    released_at=t1,
+                    result_id=lab_old_id,
+                    content_hash="1" * 64,
+                ),
+                make_pol_revision_payload(
+                    record="901",
+                    category="laboratory",
+                    exam_name="HEMOGRAMA",
+                    released_at=t3,
+                    result_id=lab_new_1_id,
+                    content_hash="2" * 64,
+                ),
+                make_pol_revision_payload(
+                    record="901",
+                    category="imaging",
+                    modality="xray",
+                    exam_name="RX TÓRAX",
+                    released_at=t1,
+                    result_id=img_old_id,
+                    content_hash="3" * 64,
+                ),
+            ],
+            next_cursor="p2",
+            changes_cursor="cur-pol-boot",
+        )
+        p2 = _snap(
+            "901",
+            [
+                make_pol_revision_payload(
+                    record="901",
+                    category="laboratory",
+                    exam_name="SÓDIO",
+                    released_at=t3,
+                    result_id=lab_new_2_id,
+                    content_hash="4" * 64,
+                ),
+                make_pol_revision_payload(
+                    record="901",
+                    category="imaging",
+                    modality="ct",
+                    exam_name="TC CRÂNIO",
+                    released_at=t2,
+                    result_id=img_new_id,
+                    content_hash="5" * 64,
+                ),
+                make_pol_revision_payload(
+                    record="901",
+                    category="pathology",
+                    exam_name="ANATOMO",
+                    released_at=t1,
+                    result_id=path_id,
+                    content_hash="6" * 64,
+                ),
+                make_pol_revision_payload(
+                    record="901",
+                    category="other",
+                    exam_name="ECO",
+                    released_at=t2,
+                    result_id=other_id,
+                    content_hash="7" * 64,
+                ),
+            ],
+            changes_cursor="cur-pol-boot",
+        )
+        transport = FakeHttpTransport(
+            lambda url, *_: json_response(
+                p1 if "cursor" not in parse_qs(urlparse(url).query) else p2
+            )
+        )
+        client = HgproxyLaboratoryClient(CONFIG, transport=transport)
+        outcome = bootstrap_patient_context(client, _ctx_for(patient))
+        self.assertEqual(outcome.status, "imported")
+        self.assertEqual(outcome.created_releases, 4)
+        self.assertEqual(outcome.created_items, 5)
+        imported_ids = set(
+            LaboratoryResult.objects.filter(release__patient=patient).values_list(
+                "external_result_id", flat=True
+            )
+        )
+        self.assertEqual(
+            imported_ids,
+            {lab_new_1_id, lab_new_2_id, img_new_id, path_id, other_id},
+        )
+        self.assertNotIn(lab_old_id, imported_ids)
+        self.assertNotIn(img_old_id, imported_ids)
+        state = LaboratorySyncState.objects.get(patient=patient)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.READY)
+        self.assertEqual(state.changes_cursor, "cur-pol-boot")
+
+    def test_bootstrap_non_lab_tie_break_is_deterministic_across_page_orders(
+        self,
+    ) -> None:
+        from apps.labresults.services.bootstrap import traverse_bootstrap_snapshot
+        from apps.labresults.tests.helpers import make_pol_revision_payload
+
+        t_same = B0 + timedelta(hours=2)
+        id_low = uuid.UUID("00000000-0000-0000-0000-000000000001")
+        id_high = uuid.UUID("00000000-0000-0000-0000-000000000002")
+
+        selected_ids = []
+        for idx, order in enumerate(
+            [
+                ("90001001_1", id_low, "90001001_2", id_high),
+                ("90001001_2", id_high, "90001001_1", id_low),
+            ]
+        ):
+            rec = f"90{idx + 2}"
+            patient, _ = make_admitted_patient(
+                self.doctor, record_number=f"00{rec}", admission_datetime=B0
+            )
+            snap = _snap(
+                rec,
+                [
+                    make_pol_revision_payload(
+                        record=rec,
+                        category="imaging",
+                        modality="usg",
+                        exam_name="USG 1",
+                        source_key=order[0],
+                        released_at=t_same,
+                        result_id=order[1],
+                        content_hash="a" * 64,
+                    ),
+                    make_pol_revision_payload(
+                        record=rec,
+                        category="imaging",
+                        modality="usg",
+                        exam_name="USG 2",
+                        source_key=order[2],
+                        released_at=t_same,
+                        result_id=order[3],
+                        content_hash="b" * 64,
+                    ),
+                ],
+                changes_cursor=f"cur-{rec}",
+            )
+            client = HgproxyLaboratoryClient(
+                CONFIG, transport=FakeHttpTransport(lambda *_, s=snap: json_response(s))
+            )
+            _, groups = traverse_bootstrap_snapshot(client, _ctx_for(patient))
+            self.assertEqual(len(groups), 1)
+            self.assertEqual(len(groups[0][1]), 1)
+            selected_ids.append(groups[0][1][0].id)
+        self.assertEqual(selected_ids[0], id_high)
+        self.assertEqual(selected_ids[0], selected_ids[1])

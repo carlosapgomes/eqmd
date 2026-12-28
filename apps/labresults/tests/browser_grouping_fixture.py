@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from apps.labresults.contracts import HgproxyClientConfig, SelectedPatientContext
 from apps.labresults.models import LaboratoryRelease, LaboratoryReleaseEvent
+from apps.labresults.models.releases import compute_group_key
 from apps.labresults.services.client import HgproxyLaboratoryClient
 from apps.labresults.services.incremental import sync_patient_context_incremental
 from apps.labresults.tests.helpers import (
@@ -32,7 +33,9 @@ FAKE_CLIENT_CONFIG = HgproxyClientConfig(
     max_pages_per_patient=20,
 )
 _CLASS_KEYS = ("exam_group", "exam_group_label", "exam_group_order", "exam_item_order")
-_LONG_SPEC: tuple[tuple[str, str, str | None, str | None, int | None, int | None], ...] = (
+_LONG_SPEC: tuple[
+    tuple[str, str, str | None, str | None, int | None, int | None], ...
+] = (
     ("Hemácias", "4,52", "hemograma", "Hemograma", 0, 0),
     ("Hemoglobina", "12,3", "hemograma", "Hemograma", 0, 1),
     ("Leucócitos", "6.400", "hemograma", "Hemograma", 0, 2),
@@ -82,7 +85,9 @@ def _expected_header_local(moment: datetime) -> str:
     return text
 
 
-def _long_snapshot_payload(long_at: datetime, items: list[dict[str, Any]]) -> dict[str, Any]:
+def _long_snapshot_payload(
+    long_at: datetime, items: list[dict[str, Any]]
+) -> dict[str, Any]:
     return make_snapshot_payload(
         record=BROWSER_TRANSPORT_RECORD,
         results=[
@@ -101,7 +106,9 @@ def _long_snapshot_payload(long_at: datetime, items: list[dict[str, Any]]) -> di
     )
 
 
-def _long_creation_feed(long_at: datetime, items: list[dict[str, Any]]) -> dict[str, Any]:
+def _long_creation_feed(
+    long_at: datetime, items: list[dict[str, Any]]
+) -> dict[str, Any]:
     return make_feed_payload(
         record=BROWSER_TRANSPORT_RECORD,
         has_more=False,
@@ -133,7 +140,9 @@ def _sync_long_creation(
     client = HgproxyLaboratoryClient(
         FAKE_CLIENT_CONFIG,
         transport=FakeHttpTransport(
-            lambda url, *_: json_response(snap if "/laboratory-results" in url else feed)
+            lambda url, *_: json_response(
+                snap if "/laboratory-results" in url else feed
+            )
         ),
     )
     outcome = sync_patient_context_incremental(client, context)
@@ -201,7 +210,10 @@ def materialize_long_release(
     _sync_long_creation(context, long_at, items)
     new_value = "12,9"
     _sync_long_update(context, long_at, items[1], new_value)
-    release = LaboratoryRelease.objects.get(patient=patient, released_at=long_at)
+    release = LaboratoryRelease.objects.get(
+        patient=patient,
+        group_key=compute_group_key("laboratory", long_at),
+    )
     if release.last_content_update_at is None:
         raise AssertionError("Expected last_content_update_at on updated long release")
     event = LaboratoryReleaseEvent.objects.get(release=release)

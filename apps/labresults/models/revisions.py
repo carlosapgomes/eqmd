@@ -23,6 +23,10 @@ class LaboratoryResultRevision(models.Model):
     # Source publication instant, when the origin supplied one. Null means
     # the origin did not inform it; never derived from imported_at/now.
     published_at: models.DateTimeField = models.DateTimeField(blank=True, null=True)
+    content_hash: models.CharField = models.CharField(
+        max_length=64, null=True, blank=True
+    )
+    payload_snapshot: models.JSONField = models.JSONField(null=True, blank=True)
     imported_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
 
     class Meta:

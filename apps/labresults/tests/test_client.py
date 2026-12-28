@@ -4,7 +4,9 @@ import http.client
 import io
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime, timedelta
+import uuid
+from dataclasses import FrozenInstanceError
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
@@ -22,6 +24,10 @@ from apps.labresults.contracts import (
     LabRequestContractError,
     LabSchemaError,
     LabTransientError,
+    RemoteAnalyte,
+    RemoteRevisionItem,
+    parse_feed_page,
+    parse_snapshot_page,
 )
 from apps.labresults.services.client import (
     HgproxyLaboratoryClient,
@@ -32,7 +38,10 @@ from apps.labresults.tests.helpers import (
     FakeHttpTransport,
     err_response,
     json_response,
+    make_analyte_payload,
     make_feed_payload,
+    make_pol_feed_change,
+    make_pol_revision_payload,
     make_revision_payload,
     make_snapshot_payload,
 )
@@ -131,7 +140,9 @@ class ClientRequestAndErrorTests(SimpleTestCase):
     def test_all_zero_and_non_hospital_records_fail_without_http_call(self) -> None:
         for bad_record in ("000", "0000", "TMP-1"):
             transport = FakeHttpTransport(
-                lambda *_: json_response(make_snapshot_payload(record="123", results=[]))
+                lambda *_: json_response(
+                    make_snapshot_payload(record="123", results=[])
+                )
             )
             client = HgproxyLaboratoryClient(BASE_CONFIG, transport=transport)
             with self.subTest(bad_record=bad_record, endpoint="snapshot"):
@@ -323,9 +334,7 @@ class ClientSchemaAndPaginationTests(SimpleTestCase):
         self.assertEqual(ctx.exception.code, "cursor_loop")
 
     def test_snapshot_loop_on_next_cursor_raises_loop_error(self) -> None:
-        payload = make_snapshot_payload(
-            record="123", results=[], next_cursor="snap-1"
-        )
+        payload = make_snapshot_payload(record="123", results=[], next_cursor="snap-1")
         client = HgproxyLaboratoryClient(
             BASE_CONFIG, transport=FakeHttpTransport(lambda *_: json_response(payload))
         )
@@ -420,3 +429,267 @@ class UrllibTransportTests(SimpleTestCase):
                 "https://evil.example/",
             )
         )
+
+
+class PolV1ContractAndSchemaTests(SimpleTestCase):
+    def test_remote_analyte_and_revision_item_are_frozen_with_pol_v1_fields(
+        self,
+    ) -> None:
+        analyte = RemoteAnalyte(
+            section="ERITROGRAMA",
+            name="Hemoglobina",
+            short_name="Hb",
+            value_text="12,4",
+            unit="g/dL",
+            reference_range="13,0 - 17,0",
+            group="hemograma",
+            order=1,
+        )
+        item = RemoteRevisionItem(
+            id=uuid.uuid4(),
+            revision=1,
+            record="123",
+            admission_id=uuid.uuid4(),
+            identity_mode="pol-v1",
+            source_key="90001001_6",
+            solicitation_id="90001001",
+            item_seq=6,
+            category="laboratory",
+            modality=None,
+            exam_name="HEMOGRAMA COMPLETO",
+            service_unit="BANCADA HEMATOLOGIA",
+            material="SANGUE",
+            status="LI",
+            origin="Internação",
+            order_date=date(2026, 12, 26),
+            received_at=NOW - timedelta(hours=1),
+            released_at=NOW,
+            released_at_precision="minute",
+            first_observed_at=NOW,
+            observed_at=NOW,
+            published_at=NOW,
+            analytes=(analyte,),
+            report_text="HEMOGRAMA COMPLETO ...",
+            diagnostic_impression=None,
+            notes=None,
+            reported_by="BIOQUIMICA EXEMPLO",
+            content_hash="b" * 64,
+        )
+        self.assertEqual(item.analytes, (analyte,))
+        self.assertEqual(item.order_date, date(2026, 12, 26))
+        with self.assertRaises(FrozenInstanceError):
+            analyte.name = "Outro"  # type: ignore[misc]
+        with self.assertRaises(FrozenInstanceError):
+            item.category = "imaging"  # type: ignore[misc]
+
+    def test_parses_valid_pol_v1_laboratory_imaging_and_date_precision(self) -> None:
+        lab_item = make_pol_revision_payload(
+            record="123",
+            released_at=NOW,
+            received_at=NOW - timedelta(hours=2),
+            analytes=[
+                make_analyte_payload(group="hemograma", order=1),
+                make_analyte_payload(
+                    section="LEUCOGRAMA",
+                    name="Linfócitos",
+                    short_name="Linf",
+                    value_text="1.850",
+                    unit="/mm³",
+                    reference_range="1.000 - 4.000",
+                    group="leucograma",
+                    order=12,
+                ),
+            ],
+            notes="Amostra colhida em jejum.",
+        )
+        img_item = make_pol_revision_payload(
+            record="123",
+            category="imaging",
+            modality="usg",
+            exam_name="ULTRASSONOGRAFIA DE ABDOMEN",
+            service_unit="BIOIMAGEM SETOR 1",
+            material=None,
+            released_at=NOW,
+            released_at_precision="date",
+            diagnostic_impression="Achado sintético.",
+            reported_by="Dr(a). Exemplo - CRM 00000",
+        )
+        img_null_mod = make_pol_revision_payload(
+            record="123",
+            category="imaging",
+            modality=None,
+            exam_name="EXAME BIOIMAGEM SEM MODALIDADE",
+            released_at=NOW,
+        )
+        snap = parse_snapshot_page(
+            make_snapshot_payload(
+                record="123", results=[lab_item, img_item, img_null_mod]
+            ),
+            "123",
+        )
+        self.assertEqual(len(snap.results), 3)
+        self.assertEqual(snap.results[0].identity_mode, "pol-v1")
+        self.assertEqual(snap.results[0].source_key, "90001001_6")
+        self.assertEqual(len(snap.results[0].analytes), 2)
+        self.assertEqual(snap.results[0].analytes[1].group, "leucograma")
+        self.assertEqual(snap.results[1].modality, "usg")
+        self.assertEqual(snap.results[1].released_at_precision, "date")
+        self.assertIsNone(snap.results[2].modality)
+
+        feed_change = make_pol_feed_change(
+            record="123", sequence=1, change_type="created", released_at=NOW
+        )
+        feed = parse_feed_page(
+            make_feed_payload(
+                record="123", changes=[feed_change], next_cursor="c1", has_more=False
+            ),
+            "123",
+        )
+        self.assertEqual(feed.changes[0].result.content_hash, "a" * 64)
+
+    def test_valid_analyte_groups_all_nine_slugs_accepted(self) -> None:
+        slugs = (
+            "hemograma",
+            "leucograma",
+            "coagulograma",
+            "eletrolitos",
+            "funcao_renal",
+            "perfil_hepatico",
+            "gasometria",
+            "bioquimica_outros",
+            "outros",
+        )
+        analytes = [
+            make_analyte_payload(group=slug, order=idx)
+            for idx, slug in enumerate(slugs)
+        ]
+        payload = make_snapshot_payload(
+            record="123",
+            results=[make_pol_revision_payload(record="123", analytes=analytes)],
+        )
+        page = parse_snapshot_page(payload, "123")
+        self.assertEqual(tuple(a.group for a in page.results[0].analytes), slugs)
+
+    def test_rejects_invalid_pol_v1_fields_with_lab_schema_error(self) -> None:
+        invalid_cases: list[tuple[str, dict[str, object]]] = [
+            ("bad_category", {"category": "radiology"}),
+            ("bad_modality", {"category": "imaging", "modality": "pet"}),
+            ("modality_on_lab", {"category": "laboratory", "modality": "usg"}),
+            ("modality_on_path", {"category": "pathology", "modality": "ct"}),
+            ("bad_precision", {"released_at_precision": "second"}),
+            ("bad_order_date_format", {"order_date": "26/12/2026"}),
+            ("bad_order_date_compact", {"order_date": "20261226"}),
+            ("bad_order_date_calendar", {"order_date": "2026-02-30"}),
+            ("bad_order_date_type", {"order_date": 20261226}),
+            ("hash_too_short", {"content_hash": "a" * 63}),
+            ("hash_too_long", {"content_hash": "a" * 65}),
+            ("hash_uppercase", {"content_hash": "A" * 64}),
+            ("hash_non_hex", {"content_hash": "g" * 64}),
+            ("hash_none", {"content_hash": None}),
+            ("analytes_not_list", {"analytes": "none"}),
+            ("analyte_not_dict", {"analytes": ["bad"]}),
+            (
+                "analyte_bad_group",
+                {"analytes": [make_analyte_payload(group="desconhecido")]},
+            ),
+            (
+                "analyte_blank_name",
+                {"analytes": [make_analyte_payload(name="  ")]},
+            ),
+            (
+                "analyte_blank_short_name",
+                {"analytes": [make_analyte_payload(short_name="")]},
+            ),
+            (
+                "analyte_bad_order",
+                {"analytes": [make_analyte_payload(order=-1)]},
+            ),
+            (
+                "analyte_bool_order",
+                {"analytes": [make_analyte_payload(order=True)]},  # type: ignore[arg-type]
+            ),
+            (
+                "analyte_bad_unit_type",
+                {"analytes": [{**make_analyte_payload(), "unit": 123}]},
+            ),
+            ("bad_identity_mode", {"identity_mode": "pol-v2"}),
+        ]
+        for label, overrides in invalid_cases:
+            with self.subTest(case=label):
+                item = make_pol_revision_payload(record="123", **overrides)
+                payload = make_snapshot_payload(record="123", results=[item])
+                with self.assertRaises(LabSchemaError):
+                    parse_snapshot_page(payload, "123")
+
+
+class ClientSnapshotFilterTests(SimpleTestCase):
+    def test_omits_category_and_modality_when_none(self) -> None:
+        transport = FakeHttpTransport(
+            lambda *_: json_response(make_snapshot_payload(record="123", results=[]))
+        )
+        client = HgproxyLaboratoryClient(BASE_CONFIG, transport=transport)
+        client.fetch_laboratory_snapshot_page(record="00123", released_from=NOW)
+        params = parse_qs(urlparse(transport.calls[0]["url"]).query)
+        self.assertNotIn("category", params)
+        self.assertNotIn("modality", params)
+
+    def test_includes_valid_category_and_modality_on_single_and_iter_pages(
+        self,
+    ) -> None:
+        pages = [
+            json_response(
+                make_snapshot_payload(record="123", results=[], next_cursor="p2")
+            ),
+            json_response(
+                make_snapshot_payload(record="123", results=[], next_cursor=None)
+            ),
+        ]
+        transport = FakeHttpTransport(lambda *_: pages.pop(0))
+        client = HgproxyLaboratoryClient(BASE_CONFIG, transport=transport)
+        fetched = list(
+            client.iter_laboratory_snapshot_pages(
+                record="00123",
+                released_from=NOW,
+                category="imaging",
+                modality="ct",
+            )
+        )
+        self.assertEqual(len(fetched), 2)
+        for call in transport.calls:
+            params = parse_qs(urlparse(call["url"]).query)
+            self.assertEqual(params["category"], ["imaging"])
+            self.assertEqual(params["modality"], ["ct"])
+
+    def test_invalid_category_or_modality_fails_without_http_call(self) -> None:
+        invalid_pairs: list[tuple[str | None, str | None]] = [
+            ("unknown", None),
+            ("", None),
+            (None, "pet"),
+            ("laboratory", "usg"),
+            ("pathology", "mri"),
+        ]
+        for category, modality in invalid_pairs:
+            transport = FakeHttpTransport(
+                lambda *_: json_response(
+                    make_snapshot_payload(record="123", results=[])
+                )
+            )
+            client = HgproxyLaboratoryClient(BASE_CONFIG, transport=transport)
+            with self.subTest(category=category, modality=modality):
+                with self.assertRaises(LabRequestContractError):
+                    client.fetch_laboratory_snapshot_page(
+                        record="00123",
+                        released_from=NOW,
+                        category=category,
+                        modality=modality,
+                    )
+                with self.assertRaises(LabRequestContractError):
+                    list(
+                        client.iter_laboratory_snapshot_pages(
+                            record="00123",
+                            released_from=NOW,
+                            category=category,
+                            modality=modality,
+                        )
+                    )
+            self.assertEqual(len(transport.calls), 0)

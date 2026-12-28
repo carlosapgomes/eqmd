@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 DEFAULT_SNAPSHOT_PAGE_SIZE = 50
@@ -11,6 +11,23 @@ DEFAULT_FEED_PAGE_SIZE = 100
 MAX_FEED_PAGE_SIZE = 500
 ALLOWED_DATA_STATES = frozenset({"available", "uninitialized"})
 ALLOWED_CHANGE_TYPES = frozenset({"created", "updated"})
+ALLOWED_CATEGORIES = frozenset({"laboratory", "imaging", "pathology", "other"})
+ALLOWED_MODALITIES = frozenset({"usg", "ct", "xray", "mri", "echo"})
+ALLOWED_RELEASED_AT_PRECISIONS = frozenset({"minute", "date"})
+ALLOWED_ANALYTE_GROUPS = frozenset(
+    {
+        "hemograma",
+        "leucograma",
+        "coagulograma",
+        "eletrolitos",
+        "funcao_renal",
+        "perfil_hepatico",
+        "gasometria",
+        "bioquimica_outros",
+        "outros",
+    }
+)
+ALLOWED_IDENTITY_MODES = frozenset({"pol-v1", "natural-v1"})
 JsonDict = dict[str, object]
 
 
@@ -121,6 +138,20 @@ class LaboratoryMeta:
 
 
 @dataclass(frozen=True)
+class RemoteAnalyte:
+    """One structured analyte item inside a pol-v1 revision."""
+
+    section: str | None
+    name: str
+    short_name: str
+    value_text: str
+    unit: str | None
+    reference_range: str | None
+    group: str
+    order: int
+
+
+@dataclass(frozen=True)
 class RemoteRevisionItem:
     """Validated immutable result revision payload from hgproxy."""
 
@@ -128,18 +159,35 @@ class RemoteRevisionItem:
     revision: int
     record: str
     admission_id: UUID
+    identity_mode: str
+    source_key: str
+    solicitation_id: str
+    item_seq: int
+    category: str
+    modality: str | None
     exam_name: str
-    value_text: str
+    service_unit: str
+    material: str | None
+    status: str
+    origin: str | None
+    order_date: date
+    received_at: datetime | None
     released_at: datetime
     released_at_precision: str
-    unit: str | None
-    reference_range: str | None
-    material: str | None
-    source_result_id: str | None
-    identity_mode: str
     first_observed_at: datetime | None
     observed_at: datetime | None
     published_at: datetime | None
+    analytes: tuple[RemoteAnalyte, ...]
+    report_text: str
+    diagnostic_impression: str | None
+    notes: str | None
+    reported_by: str | None
+    content_hash: str
+    # Legacy natural-v1 compatibility fields (retained for pre-S2 callers).
+    value_text: str = ""
+    unit: str | None = None
+    reference_range: str | None = None
+    source_result_id: str | None = None
     exam_group: str | None = field(compare=False, default=None)
     exam_group_label: str | None = field(compare=False, default=None)
     exam_group_order: int | None = field(compare=False, default=None)

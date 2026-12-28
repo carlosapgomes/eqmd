@@ -15,9 +15,17 @@ from apps.labresults.models import (
 )
 from apps.labresults.services.presentation import (
     ItemGroup,
+    build_pol_exam_details,
+    detail_title,
+    format_modality,
+    format_release_instant,
     group_items,
+    is_pol_v1_release,
+    pol_exam_sort_key,
     render_horizontal_line,
+    render_pol_horizontal_line,
     render_release_lines,
+    subtype_header,
     uses_horizontal_layout,
 )
 
@@ -42,17 +50,65 @@ def _release_detail_context(
     groups: list[ItemGroup],
     results: list[LaboratoryResult],
 ) -> dict[str, object]:
+    release = event.release
+    released_at_display = format_release_instant(
+        release.released_at, release.released_at_precision
+    )
+    creator_display = f"Sistema — {release.get_category_display()}"
+
+    if is_pol_v1_release(results, release):
+        ordered = sorted(results, key=pol_exam_sort_key)
+        category = release.category
+        modality = next((item.modality for item in ordered if item.modality), None)
+        pol_exams = build_pol_exam_details(ordered, release)
+        horizontal_text = (
+            render_pol_horizontal_line(ordered) if category == "laboratory" else ""
+        )
+        return {
+            "event": event,
+            "release": release,
+            "results": ordered,
+            "groups": [],
+            "show_group_headers": False,
+            "is_pol_v1": True,
+            "page_title": detail_title(category, modality),
+            "subtype_header": subtype_header(category, modality),
+            "modality_label": format_modality(modality)
+            if category == "imaging"
+            else None,
+            "released_at_display": released_at_display,
+            "creator_display": creator_display,
+            "pol_exams": pol_exams,
+            "single_exam": pol_exams[0] if pol_exams else None,
+            "copy_text": "\n".join(
+                render_release_lines(
+                    ordered,
+                    release.released_at,
+                    category=category,
+                    released_at_precision=release.released_at_precision,
+                )
+            ),
+            "horizontal_layout": bool(horizontal_text),
+            "horizontal_text": horizontal_text,
+        }
+
     horizontal_layout = uses_horizontal_layout(results)
     horizontal_text = render_horizontal_line(results) if horizontal_layout else ""
     return {
         "event": event,
-        "release": event.release,
+        "release": release,
         "results": results,
         "groups": groups,
         "show_group_headers": len(groups) > 1,
-        "copy_text": "\n".join(
-            render_release_lines(results, event.release.released_at)
-        ),
+        "is_pol_v1": False,
+        "page_title": "Resultados Laboratoriais",
+        "subtype_header": "",
+        "modality_label": None,
+        "released_at_display": released_at_display,
+        "creator_display": creator_display,
+        "pol_exams": [],
+        "single_exam": None,
+        "copy_text": "\n".join(render_release_lines(results, release.released_at)),
         "horizontal_layout": horizontal_layout,
         "horizontal_text": horizontal_text,
     }
@@ -67,7 +123,8 @@ def release_detail(request: HttpRequest, pk: object) -> HttpResponse:
     )
     if not can_access_patient(request.user, event.patient):
         raise PermissionDenied("Sem acesso a este paciente.")
-    groups = group_items(_load_release_results(event.release))
+    raw_results = list(_load_release_results(event.release))
+    groups = group_items(raw_results)
     results = [item for group in groups for item in group.items]
     context = _release_detail_context(event, groups, results)
     return render(request, "labresults/release_detail.html", context)

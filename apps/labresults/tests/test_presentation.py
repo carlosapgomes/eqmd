@@ -286,3 +286,290 @@ class TimelineAndDetailTests(TestCase):
         self.assertIn("(atual)", detail_html)
         self.assertIn("valor-0", detail_html)
         self.assertIn("valor-corrigido", detail_html)
+
+
+class PolV1PresentationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.doctor = make_user("pol-pres-doctor")
+        cls.patient = make_patient(cls.doctor)
+
+    def _pol_item(self, **overrides):
+        import uuid as _uuid
+
+        from apps.labresults.tests.helpers import make_analyte_payload
+
+        category = overrides.pop("category", "laboratory")
+        analytes = overrides.pop(
+            "analytes",
+            [make_analyte_payload()] if category == "laboratory" else [],
+        )
+        base = {
+            "external_result_id": _uuid.uuid4(),
+            "name": overrides.pop("exam_name", "HEMOGRAMA COMPLETO"),
+            "value": "",
+            "revision": 1,
+            "identity_mode": "pol-v1",
+            "category": category,
+            "modality": None,
+            "source_key": "90001001_1",
+            "solicitation_id": "90001001",
+            "item_seq": 1,
+            "service_unit": "BANCADA HEMATOLOGIA",
+            "material": "SANGUE" if category == "laboratory" else None,
+            "status": "LI",
+            "origin": "Internação",
+            "order_date": RELEASED_AT.date(),
+            "received_at": RELEASED_AT - timedelta(hours=2),
+            "released_at_precision": "minute",
+            "analytes": analytes,
+            "report_text": "Laudo completo sintetico.",
+            "diagnostic_impression": None,
+            "notes": None,
+            "reported_by": "RESPONSAVEL EXEMPLO - CRM 0000",
+            "content_hash": "a" * 64,
+        }
+        base.update(overrides)
+        return base
+
+    def test_date_precision_omits_00_00_in_copy_card_and_detail(self):
+        from html import unescape
+
+        from apps.labresults.services.presentation import format_release_instant
+
+        local_midnight = timezone.localtime(RELEASED_AT).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        self.assertEqual(
+            format_release_instant(local_midnight, "date"),
+            local_midnight.strftime("%d/%m/%Y"),
+        )
+        release = materialize_release(
+            self.patient,
+            local_midnight,
+            [self._pol_item(released_at_precision="date")],
+        )
+        copy_text = build_copy_text(release)
+        expected_date = local_midnight.strftime("%d/%m/%Y")
+        self.assertTrue(copy_text.startswith(f"Laboratório — {expected_date}\n"))
+        self.assertNotIn("00:00", copy_text)
+
+        self.client.force_login(self.doctor)
+        timeline_html = self.client.get(
+            reverse(TIMELINE_URL, kwargs={"patient_id": self.patient.pk})
+        ).content.decode()
+        card_start = timeline_html.index(
+            f'aria-labelledby="event-{release.event.pk}-title"'
+        )
+        card_html = timeline_html[
+            card_start : timeline_html.index("</article>", card_start)
+        ]
+        self.assertIn("Laboratório", card_html)
+        self.assertIn(expected_date, card_html)
+        self.assertNotIn("00:00", card_html)
+
+        detail_html = self.client.get(
+            reverse("labresults:release_detail", kwargs={"pk": release.event.pk})
+        ).content.decode()
+        self.assertIn(expected_date, detail_html)
+        self.assertNotIn("00:00", detail_html)
+        card_match = re.search(r'data-content="([^"]*)"', card_html)
+        detail_match = re.search(r'data-content="([^"]*)"', detail_html)
+        assert card_match is not None and detail_match is not None
+        self.assertEqual(unescape(card_match.group(1)), copy_text)
+        self.assertEqual(unescape(detail_match.group(1)), copy_text)
+
+    def test_subtype_headers_and_modalities_for_imaging_pathology_other(self):
+        from html import unescape
+
+        cases = [
+            ("imaging", "ct", "Bioimagem — TC", "TC"),
+            ("imaging", "usg", "Bioimagem — USG", "USG"),
+            ("imaging", "xray", "Bioimagem — RX", "RX"),
+            ("imaging", "mri", "Bioimagem — RM", "RM"),
+            ("imaging", "echo", "Bioimagem — ECO", "ECO"),
+            ("imaging", None, "Bioimagem", None),
+            ("pathology", None, "Anatomia Patológica", None),
+            ("other", None, "Outros", None),
+        ]
+        self.client.force_login(self.doctor)
+        for idx, (category, modality, expected_header, expected_badge) in enumerate(
+            cases
+        ):
+            patient = make_patient(self.doctor)
+            moment = (RELEASED_AT + timedelta(minutes=idx)).replace(
+                second=0, microsecond=0
+            )
+            release = materialize_release(
+                patient,
+                moment,
+                [
+                    self._pol_item(
+                        category=category,
+                        modality=modality,
+                        exam_name=f"Exame {category} {idx}",
+                        diagnostic_impression="Conclusao sintetica",
+                        notes="Nota adicional",
+                        report_text="Texto integral do laudo completo.",
+                    )
+                ],
+            )
+            copy_text = build_copy_text(release)
+            self.assertTrue(copy_text.startswith(f"{expected_header} — "))
+            self.assertIn(f"Exame {category} {idx}", copy_text)
+            self.assertIn("Conclusao sintetica", copy_text)
+            self.assertIn("Nota adicional", copy_text)
+            self.assertIn("Texto integral do laudo completo.", copy_text)
+            self.assertIn("RESPONSAVEL EXEMPLO - CRM 0000", copy_text)
+
+            timeline_html = self.client.get(
+                reverse(TIMELINE_URL, kwargs={"patient_id": patient.pk})
+            ).content.decode()
+            card_start = timeline_html.index(
+                f'aria-labelledby="event-{release.event.pk}-title"'
+            )
+            card_html = timeline_html[
+                card_start : timeline_html.index("</article>", card_start)
+            ]
+            self.assertIn(expected_header, card_html)
+            if expected_badge:
+                self.assertIn(expected_badge, card_html)
+            self.assertIn(f"Exame {category} {idx}", card_html)
+            self.assertIn("Conclusao sintetica", card_html)
+            self.assertIn("Nota adicional", card_html)
+            self.assertIn("RESPONSAVEL EXEMPLO - CRM 0000", card_html)
+            self.assertIn('aria-expanded="false"', card_html)
+            self.assertIn("aria-controls=", card_html)
+            self.assertNotIn("Resultados Laboratoriais", card_html)
+            self.assertNotIn("Sistema — Laboratório", card_html)
+
+            detail_html = self.client.get(
+                reverse("labresults:release_detail", kwargs={"pk": release.event.pk})
+            ).content.decode()
+            card_match = re.search(r'data-content="([^"]*)"', card_html)
+            detail_match = re.search(r'data-content="([^"]*)"', detail_html)
+            assert card_match is not None and detail_match is not None
+            self.assertEqual(unescape(card_match.group(1)), copy_text)
+            self.assertEqual(unescape(detail_match.group(1)), copy_text)
+
+    def test_non_lab_omits_reported_by_when_none_and_escapes_hostile_fields(self):
+        release = materialize_release(
+            self.patient,
+            RELEASED_AT,
+            [
+                self._pol_item(
+                    category="imaging",
+                    modality="usg",
+                    exam_name='<script>alert("exam")</script>',
+                    diagnostic_impression='<b>Achado</b> & "imp"',
+                    notes="<img src=x onerror=alert(1)>",
+                    report_text='<script>alert("rep")</script> linha',
+                    reported_by=None,
+                )
+            ],
+        )
+        copy_text = build_copy_text(release)
+        self.assertNotIn("Laudado por", copy_text)
+
+        self.client.force_login(self.doctor)
+        timeline_html = self.client.get(
+            reverse(TIMELINE_URL, kwargs={"patient_id": self.patient.pk})
+        ).content.decode()
+        card_start = timeline_html.index(
+            f'aria-labelledby="event-{release.event.pk}-title"'
+        )
+        card_html = timeline_html[
+            card_start : timeline_html.index("</article>", card_start)
+        ]
+        self.assertNotIn("Laudado por", card_html)
+        self.assertNotIn('<script>alert("exam")', card_html)
+        self.assertNotIn('<script>alert("rep")', card_html)
+        self.assertNotIn("<img src=x", card_html)
+        self.assertIn("&lt;script&gt;alert", card_html)
+        self.assertIn("&lt;b&gt;Achado&lt;/b&gt;", card_html)
+
+        detail_html = self.client.get(
+            reverse("labresults:release_detail", kwargs={"pk": release.event.pk})
+        ).content.decode()
+        self.assertNotIn("Laudado por", detail_html)
+        self.assertNotIn('<script>alert("exam")', detail_html)
+        self.assertNotIn('<script>alert("rep")', detail_html)
+        self.assertIn("&lt;script&gt;alert", detail_html)
+
+    def test_mixed_natural_v1_and_pol_v1_laboratory_preserves_legacy_value(self):
+        from html import unescape
+
+        from apps.labresults.tests.helpers import make_analyte_payload
+
+        legacy_item = make_items(1, "Sódio")[0]
+        legacy_item.update(
+            name="Sódio",
+            value='<script>alert("leg")</script> 139 mEq/L',
+            exam_group="eletrolitos",
+            exam_group_label="Eletrólitos",
+            exam_group_order=2,
+            exam_item_order=1,
+        )
+        legacy_release = materialize_release(self.patient, RELEASED_AT, [legacy_item])
+        pol_release = materialize_release(
+            self.patient,
+            RELEASED_AT,
+            [
+                self._pol_item(
+                    exam_name="HEMOGRAMA COMPLETO",
+                    analytes=[
+                        make_analyte_payload(
+                            name="Hemoglobina",
+                            short_name="Hb",
+                            value_text="12,4",
+                            unit="g/dL",
+                            group="hemograma",
+                            order=1,
+                        )
+                    ],
+                )
+            ],
+        )
+        self.assertEqual(pol_release.pk, legacy_release.pk)
+
+        copy_text = build_copy_text(pol_release)
+        self.assertIn("Hb: 12,4 g/dL;", copy_text)
+        self.assertIn("[Sódio]", copy_text)
+        self.assertIn('<script>alert("leg")</script> 139 mEq/L', copy_text)
+
+        self.client.force_login(self.doctor)
+        timeline_html = self.client.get(
+            reverse(TIMELINE_URL, kwargs={"patient_id": self.patient.pk})
+        ).content.decode()
+        card_start = timeline_html.index(
+            f'aria-labelledby="event-{pol_release.event.pk}-title"'
+        )
+        card_html = timeline_html[
+            card_start : timeline_html.index("</article>", card_start)
+        ]
+        self.assertIn("Hb: 12,4 g/dL;", card_html)
+        self.assertIn("Sódio", card_html)
+        self.assertIn(
+            "&lt;script&gt;alert(&quot;leg&quot;)&lt;/script&gt; 139 mEq/L", card_html
+        )
+        self.assertNotIn('<script>alert("leg")', card_html)
+
+        detail_html = self.client.get(
+            reverse("labresults:release_detail", kwargs={"pk": pol_release.event.pk})
+        ).content.decode()
+        current_start = detail_html.index('id="lab-current-results"')
+        history_start = detail_html.index('id="lab-revision-history"')
+        current_html = detail_html[current_start:history_start]
+        self.assertIn("Hb: 12,4 g/dL;", current_html)
+        self.assertIn("Sódio", current_html)
+        self.assertIn(
+            "&lt;script&gt;alert(&quot;leg&quot;)&lt;/script&gt; 139 mEq/L",
+            current_html,
+        )
+        self.assertNotIn('<script>alert("leg")', detail_html)
+
+        card_match = re.search(r'data-content="([^"]*)"', card_html)
+        detail_match = re.search(r'data-content="([^"]*)"', detail_html)
+        assert card_match is not None and detail_match is not None
+        self.assertEqual(unescape(card_match.group(1)), copy_text)
+        self.assertEqual(unescape(detail_match.group(1)), copy_text)

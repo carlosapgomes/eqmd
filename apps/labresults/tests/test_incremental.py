@@ -399,9 +399,7 @@ class AtomicPageAndReplayTests(TestCase):
             "c-1",
             has_more=True,
         )
-        p2 = _feed(
-            "507", [_chg("507", 2, "created", "P2", "20", r2, rid=id2)], "c-2"
-        )
+        p2 = _feed("507", [_chg("507", 2, "created", "P2", "20", r2, rid=id2)], "c-2")
 
         def responder(url: str, *_: object) -> HttpResponse:
             parsed = urlparse(url)
@@ -489,3 +487,489 @@ class AtomicPageAndReplayTests(TestCase):
         state = LaboratorySyncState.objects.get(patient=patient)
         self.assertEqual(state.changes_cursor, "c-keep")
         self.assertEqual(state.last_error_code, "")
+
+
+class PolV1EnrichmentAndRegroupingTests(TestCase):
+    doctor: EqmdCustomUser
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("pol-inc-doctor")
+
+    def test_non_lab_created_items_trigger_zero_enrichment_http_calls(self) -> None:
+        from apps.labresults.tests.helpers import (
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00510", admission_datetime=B0
+        )
+        t_shared = B0 + timedelta(hours=3)
+        ctx = bootstrap_ready_context(patient, "510", B0, changes_cursor="c-0")
+        img_id, path_id, other_id, lab_id = (
+            uuid.uuid4(),
+            uuid.uuid4(),
+            uuid.uuid4(),
+            uuid.uuid4(),
+        )
+        feed = make_feed_payload(
+            record="510",
+            has_more=False,
+            next_cursor="c-1",
+            changes=[
+                make_pol_feed_change(
+                    record="510",
+                    sequence=1,
+                    change_type="created",
+                    category="imaging",
+                    modality="usg",
+                    exam_name="USG ABDOMEN",
+                    released_at=t_shared,
+                    result_id=img_id,
+                    report_text="Fígado normal.",
+                    content_hash="1" * 64,
+                ),
+                make_pol_feed_change(
+                    record="510",
+                    sequence=2,
+                    change_type="created",
+                    category="pathology",
+                    exam_name="BIÓPSIA GÁSTRICA",
+                    released_at=t_shared,
+                    result_id=path_id,
+                    report_text="Mucosa sem atipias.",
+                    content_hash="2" * 64,
+                ),
+                make_pol_feed_change(
+                    record="510",
+                    sequence=3,
+                    change_type="created",
+                    category="other",
+                    exam_name="ECOCARDIOGRAMA",
+                    released_at=t_shared + timedelta(minutes=10),
+                    result_id=other_id,
+                    report_text="FE 65%.",
+                    content_hash="3" * 64,
+                ),
+            ],
+        )
+        transport = FakeHttpTransport(lambda *_: json_response(feed))
+        client = HgproxyLaboratoryClient(CONFIG, transport=transport)
+        outcome = sync_patient_context_incremental(client, ctx)
+        self.assertEqual(outcome.status, "updated")
+        # Only the /laboratory-changes call — zero /laboratory-results calls.
+        self.assertEqual(len(transport.calls), 1)
+        self.assertTrue(
+            urlparse(transport.calls[0]["url"]).path.endswith("/laboratory-changes")
+        )
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 3)
+
+        # Now a laboratory item at the SAME t_shared triggers enrichment with category=laboratory
+        # because group_key lab:<utc_iso> does not exist locally yet!
+        lab_feed = make_feed_payload(
+            record="510",
+            has_more=False,
+            next_cursor="c-2",
+            changes=[
+                make_pol_feed_change(
+                    record="510",
+                    sequence=4,
+                    change_type="created",
+                    category="laboratory",
+                    exam_name="SÓDIO",
+                    released_at=t_shared,
+                    result_id=lab_id,
+                    content_hash="4" * 64,
+                )
+            ],
+        )
+        lab_enrich = _snap(
+            "510",
+            [
+                make_pol_revision_payload(
+                    record="510",
+                    category="laboratory",
+                    exam_name="SÓDIO",
+                    released_at=t_shared,
+                    result_id=lab_id,
+                    content_hash="4" * 64,
+                )
+            ],
+        )
+
+        def lab_responder(url: str, *_: object) -> HttpResponse:
+            parsed = urlparse(url)
+            if parsed.path.endswith("/laboratory-changes"):
+                return json_response(lab_feed)
+            qs = parse_qs(parsed.query)
+            self.assertEqual(qs.get("category"), ["laboratory"])
+            return json_response(lab_enrich)
+
+        lab_transport = FakeHttpTransport(lab_responder)
+        lab_client = HgproxyLaboratoryClient(CONFIG, transport=lab_transport)
+        self.assertEqual(
+            sync_patient_context_incremental(lab_client, ctx).status, "updated"
+        )
+        self.assertEqual(len(lab_transport.calls), 2)
+        self.assertEqual(LaboratoryRelease.objects.filter(patient=patient).count(), 4)
+
+    def test_imaging_released_at_refinement_updates_release_and_event_in_place(
+        self,
+    ) -> None:
+        from apps.labresults.tests.helpers import (
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00511", admission_datetime=B0
+        )
+        t_date = datetime(2026, 11, 21, 0, 0, tzinfo=UTC)
+        t_min = datetime(2026, 11, 21, 14, 35, tzinfo=UTC)
+        img_id = uuid.uuid4()
+        initial_img = make_pol_revision_payload(
+            record="511",
+            category="imaging",
+            modality="ct",
+            exam_name="TC TÓRAX",
+            released_at=t_date,
+            released_at_precision="date",
+            result_id=img_id,
+            content_hash="a" * 64,
+        )
+        ctx = bootstrap_ready_context(
+            patient, "511", B0, items=[initial_img], changes_cursor="c-0"
+        )
+        release = LaboratoryRelease.objects.get(patient=patient)
+        event = LaboratoryReleaseEvent.objects.get(release=release)
+        orig_release_id, orig_event_id = release.pk, event.pk
+        self.assertEqual(release.released_at_precision, "date")
+
+        feed = make_feed_payload(
+            record="511",
+            has_more=False,
+            next_cursor="c-1",
+            changes=[
+                make_pol_feed_change(
+                    record="511",
+                    sequence=1,
+                    change_type="updated",
+                    category="imaging",
+                    modality="ct",
+                    exam_name="TC TÓRAX",
+                    released_at=t_min,
+                    released_at_precision="minute",
+                    revision=2,
+                    result_id=img_id,
+                    report_text="Sem derrame pleural.",
+                    content_hash="b" * 64,
+                )
+            ],
+        )
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(feed))
+        )
+        self.assertEqual(
+            sync_patient_context_incremental(client, ctx).status, "updated"
+        )
+        release.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(release.pk, orig_release_id)
+        self.assertEqual(event.pk, orig_event_id)
+        self.assertEqual(release.released_at, t_min)
+        self.assertEqual(release.released_at_precision, "minute")
+        self.assertEqual(event.event_datetime, t_min)
+        self.assertIsNotNone(release.last_content_update_at)
+        self.assertEqual(
+            LaboratoryResult.objects.get(
+                external_result_id=img_id
+            ).released_at_precision,
+            "minute",
+        )
+
+    def test_laboratory_regrouping_in_place_and_move_with_soft_delete(self) -> None:
+        from apps.labresults.tests.helpers import (
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00512", admission_datetime=B0
+        )
+        t_date = datetime(2026, 11, 21, 0, 0, tzinfo=UTC)
+        t_refined = datetime(2026, 11, 21, 11, 20, tzinfo=UTC)
+        t_target = datetime(2026, 11, 21, 15, 0, tzinfo=UTC)
+        id_a, id_b = uuid.uuid4(), uuid.uuid4()
+        item_a = make_pol_revision_payload(
+            record="512",
+            category="laboratory",
+            exam_name="HEMOGRAMA",
+            released_at=t_date,
+            released_at_precision="date",
+            result_id=id_a,
+            content_hash="1" * 64,
+        )
+        ctx = bootstrap_ready_context(
+            patient, "512", B0, items=[item_a], changes_cursor="c-0"
+        )
+        rel_a = LaboratoryRelease.objects.get(patient=patient)
+        ev_a = LaboratoryReleaseEvent.objects.get(release=rel_a)
+
+        # Single item in source release, target group_key does not exist -> update in place.
+        feed1 = make_feed_payload(
+            record="512",
+            has_more=False,
+            next_cursor="c-1",
+            changes=[
+                make_pol_feed_change(
+                    record="512",
+                    sequence=1,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="HEMOGRAMA",
+                    released_at=t_refined,
+                    released_at_precision="minute",
+                    revision=2,
+                    result_id=id_a,
+                    content_hash="2" * 64,
+                )
+            ],
+        )
+        client1 = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(feed1))
+        )
+        self.assertEqual(
+            sync_patient_context_incremental(client1, ctx).status, "updated"
+        )
+        rel_a.refresh_from_db()
+        ev_a.refresh_from_db()
+        self.assertEqual(rel_a.released_at, t_refined)
+        self.assertEqual(rel_a.released_at_precision, "minute")
+        self.assertEqual(
+            rel_a.group_key, f"lab:{t_refined.astimezone(UTC).isoformat()}"
+        )
+        self.assertEqual(ev_a.event_datetime, t_refined)
+        self.assertIsNotNone(rel_a.last_content_update_at)
+
+        # Create item B at t_target, then move item A from rel_a to t_target -> rel_a event soft-deleted.
+        feed2 = make_feed_payload(
+            record="512",
+            has_more=False,
+            next_cursor="c-2",
+            changes=[
+                make_pol_feed_change(
+                    record="512",
+                    sequence=2,
+                    change_type="created",
+                    category="laboratory",
+                    exam_name="GLICOSE",
+                    released_at=t_target,
+                    result_id=id_b,
+                    content_hash="3" * 64,
+                )
+            ],
+        )
+        enrich2 = _snap(
+            "512",
+            [
+                make_pol_revision_payload(
+                    record="512",
+                    category="laboratory",
+                    exam_name="GLICOSE",
+                    released_at=t_target,
+                    result_id=id_b,
+                    content_hash="3" * 64,
+                )
+            ],
+        )
+
+        def resp2(url: str, *_: object) -> HttpResponse:
+            if urlparse(url).path.endswith("/laboratory-changes"):
+                return json_response(feed2)
+            return json_response(enrich2)
+
+        self.assertEqual(
+            sync_patient_context_incremental(
+                HgproxyLaboratoryClient(CONFIG, transport=FakeHttpTransport(resp2)), ctx
+            ).status,
+            "updated",
+        )
+        self.assertEqual(
+            LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 2
+        )
+
+        feed3 = make_feed_payload(
+            record="512",
+            has_more=False,
+            next_cursor="c-3",
+            changes=[
+                make_pol_feed_change(
+                    record="512",
+                    sequence=3,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="HEMOGRAMA",
+                    released_at=t_target,
+                    released_at_precision="minute",
+                    revision=3,
+                    result_id=id_a,
+                    content_hash="4" * 64,
+                )
+            ],
+        )
+        client3 = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(feed3))
+        )
+        self.assertEqual(
+            sync_patient_context_incremental(client3, ctx).status, "updated"
+        )
+        # Active events: only target release remains active; emptied source event is soft-deleted.
+        self.assertEqual(
+            LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 1
+        )
+        deleted_ev = LaboratoryReleaseEvent.all_objects.get(pk=ev_a.pk)
+        self.assertTrue(deleted_ev.is_deleted)
+        target_rel = LaboratoryRelease.objects.get(
+            patient=patient, group_key=f"lab:{t_target.astimezone(UTC).isoformat()}"
+        )
+        self.assertEqual(LaboratoryResult.objects.filter(release=target_rel).count(), 2)
+        self.assertIsNotNone(target_rel.last_content_update_at)
+
+    def test_multi_item_lab_release_does_not_downgrade_minute_to_date(self) -> None:
+        from apps.labresults.tests.helpers import (
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00513", admission_datetime=B0
+        )
+        t_shared = datetime(2026, 11, 22, 0, 0, tzinfo=UTC)
+        id_a, id_b = uuid.uuid4(), uuid.uuid4()
+        item_a = make_pol_revision_payload(
+            record="513",
+            category="laboratory",
+            exam_name="HEMOGRAMA",
+            released_at=t_shared,
+            released_at_precision="minute",
+            result_id=id_a,
+            content_hash="a" * 64,
+        )
+        item_b = make_pol_revision_payload(
+            record="513",
+            category="laboratory",
+            exam_name="GLICOSE",
+            released_at=t_shared,
+            released_at_precision="minute",
+            result_id=id_b,
+            content_hash="b" * 64,
+        )
+        ctx = bootstrap_ready_context(
+            patient, "513", B0, items=[item_a, item_b], changes_cursor="c-0"
+        )
+        feed = make_feed_payload(
+            record="513",
+            has_more=False,
+            next_cursor="c-1",
+            changes=[
+                make_pol_feed_change(
+                    record="513",
+                    sequence=1,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="GLICOSE",
+                    released_at=t_shared,
+                    released_at_precision="date",
+                    revision=2,
+                    result_id=id_b,
+                    content_hash="c" * 64,
+                )
+            ],
+        )
+        client = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(feed))
+        )
+        self.assertEqual(
+            sync_patient_context_incremental(client, ctx).status, "updated"
+        )
+        release = LaboratoryRelease.objects.get(patient=patient)
+        self.assertEqual(release.released_at_precision, "minute")
+
+    def test_restoring_soft_deleted_release_aligns_precision(self) -> None:
+        from apps.labresults.tests.helpers import (
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00514", admission_datetime=B0
+        )
+        t_shared = datetime(2026, 11, 23, 0, 0, tzinfo=UTC)
+        id_a, id_b = uuid.uuid4(), uuid.uuid4()
+        item_a = make_pol_revision_payload(
+            record="514",
+            category="laboratory",
+            exam_name="HEMOGRAMA",
+            released_at=t_shared,
+            released_at_precision="minute",
+            result_id=id_a,
+            content_hash="d" * 64,
+        )
+        ctx = bootstrap_ready_context(
+            patient, "514", B0, items=[item_a], changes_cursor="c-0"
+        )
+        release = LaboratoryRelease.objects.get(patient=patient)
+        event = LaboratoryReleaseEvent.objects.get(release=release)
+        event.delete(deleted_by=self.doctor)
+        self.assertEqual(release.released_at_precision, "minute")
+
+        feed = make_feed_payload(
+            record="514",
+            has_more=False,
+            next_cursor="c-1",
+            changes=[
+                make_pol_feed_change(
+                    record="514",
+                    sequence=1,
+                    change_type="created",
+                    category="laboratory",
+                    exam_name="GLICOSE",
+                    released_at=t_shared,
+                    released_at_precision="date",
+                    result_id=id_b,
+                    content_hash="e" * 64,
+                )
+            ],
+        )
+        enrich = _snap(
+            "514",
+            [
+                make_pol_revision_payload(
+                    record="514",
+                    category="laboratory",
+                    exam_name="GLICOSE",
+                    released_at=t_shared,
+                    released_at_precision="date",
+                    result_id=id_b,
+                    content_hash="e" * 64,
+                )
+            ],
+        )
+
+        def responder(url: str, *_: object) -> HttpResponse:
+            if urlparse(url).path.endswith("/laboratory-changes"):
+                return json_response(feed)
+            return json_response(enrich)
+
+        self.assertEqual(
+            sync_patient_context_incremental(
+                HgproxyLaboratoryClient(CONFIG, transport=FakeHttpTransport(responder)),
+                ctx,
+            ).status,
+            "updated",
+        )
+        release.refresh_from_db()
+        event = LaboratoryReleaseEvent.all_objects.get(pk=event.pk)
+        self.assertFalse(event.is_deleted)
+        self.assertEqual(release.released_at_precision, "date")

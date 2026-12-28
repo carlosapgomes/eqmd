@@ -23,11 +23,13 @@ Parameters expected:
                         {{ event.get_event_type_short_display }}
                     </span>
                 </h3>
+                {% block event_time %}
                 <time datetime="{{ event.event_datetime|date:'c' }}" 
                       class="text-muted small">
                     <i class="bi bi-clock me-1" aria-hidden="true"></i>
                     {{ event.event_datetime|date:"d/m/Y H:i" }}
                 </time>
+                {% endblock event_time %}
                 {% if event.is_draft %}
                     <span class="badge bg-warning text-dark draft-badge ms-2"
                           data-bs-toggle="tooltip"

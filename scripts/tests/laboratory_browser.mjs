@@ -29,8 +29,16 @@ import {
 } from "./laboratory_browser/scenarios.mjs";
 import { runCollapseScenario } from "./laboratory_browser/scenarios_collapse.mjs";
 import { runHorizontalScenario } from "./laboratory_browser/scenarios_horizontal.mjs";
+import { runPolV1Scenario } from "./laboratory_browser/scenarios_pol_v1.mjs";
 
-const SUPPORTED_SCENARIOS = new Set(["initial", "correction", "command", "collapse", "horizontal"]);
+const SUPPORTED_SCENARIOS = new Set([
+  "initial",
+  "correction",
+  "command",
+  "collapse",
+  "horizontal",
+  "pol-v1",
+]);
 
 export function parseCliArgs(argv) {
   let scenario = "";
@@ -114,6 +122,12 @@ const SCENARIO_HANDLERS = {
       triggerHorizontalReleases: () =>
         triggerStageInContainer(ctx.containerRoot, "materialize-horizontal-releases", "horizontal-releases.json"),
     }),
+  "pol-v1": (ctx) =>
+    runPolV1Scenario({
+      ...ctx,
+      triggerPolV1: () =>
+        triggerStageInContainer(ctx.containerRoot, "materialize-pol-v1", "pol-v1-applied.json"),
+    }),
 };
 
 async function runSelectedScenario(scenario, opts) {
@@ -122,6 +136,7 @@ async function runSelectedScenario(scenario, opts) {
 
 async function main() {
   const { runId, scenario } = parseCliArgs(process.argv.slice(2));
+  fs.mkdirSync(RUN_ROOT_BASE, { recursive: true });
   const runRoot = path.join(RUN_ROOT_BASE, runId);
   if (fs.existsSync(runRoot)) {
     throw new Error(`refusing to reuse existing run root: ${runRoot}`);
@@ -180,6 +195,7 @@ async function main() {
     if (scenarioResult.command) result.command = scenarioResult.command;
     if (scenarioResult.collapse) result.collapse = scenarioResult.collapse;
     if (scenarioResult.horizontal) result.horizontal = scenarioResult.horizontal;
+    if (scenarioResult.pol_v1) result.pol_v1 = scenarioResult.pol_v1;
     scenarioPassed = true;
   } catch (error) {
     result.error = String(error?.message ?? error);

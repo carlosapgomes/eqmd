@@ -1,7 +1,10 @@
+from datetime import UTC, datetime
 from typing import ClassVar
+from uuid import UUID
 
 from django.db import models
 from django.urls import reverse
+from django.utils import timezone
 from simple_history.models import HistoricalRecords
 
 from apps.events.models import Event
@@ -9,8 +12,35 @@ from apps.events.models import Event
 from .integration import LaboratoryIntegration
 
 
+def compute_group_key(
+    category: str,
+    released_at: datetime,
+    external_result_id: UUID | str | None = None,
+) -> str:
+    """Compute the category-aware release group key (lab:<utc_iso> or item:<uuid>)."""
+    if category == "laboratory":
+        if timezone.is_naive(released_at):
+            raise ValueError("released_at must be timezone-aware")
+        return f"lab:{released_at.astimezone(UTC).isoformat()}"
+    if category in ("imaging", "pathology", "other"):
+        if external_result_id is None:
+            raise ValueError(f"external_result_id is required for category={category}")
+        return f"item:{external_result_id}"
+    raise ValueError(f"Unsupported laboratory release category: {category}")
+
+
 class LaboratoryRelease(models.Model):
-    """One imported release group: integration + patient + exact instant."""
+    """One imported release group: integration + patient + category-aware group_key."""
+
+    class Category(models.TextChoices):
+        LABORATORY = "laboratory", "Laboratório"
+        IMAGING = "imaging", "Bioimagem"
+        PATHOLOGY = "pathology", "Anatomia Patológica"
+        OTHER = "other", "Outros"
+
+    class ReleasedAtPrecision(models.TextChoices):
+        MINUTE = "minute", "Minuto"
+        DATE = "date", "Data"
 
     integration: models.ForeignKey = models.ForeignKey(
         LaboratoryIntegration, on_delete=models.PROTECT, related_name="releases"
@@ -19,6 +49,17 @@ class LaboratoryRelease(models.Model):
         "patients.Patient", on_delete=models.PROTECT, related_name="laboratory_releases"
     )
     released_at: models.DateTimeField = models.DateTimeField()
+    category: models.CharField = models.CharField(
+        max_length=32,
+        choices=Category.choices,
+        default=Category.LABORATORY,
+    )
+    released_at_precision: models.CharField = models.CharField(
+        max_length=16,
+        choices=ReleasedAtPrecision.choices,
+        default=ReleasedAtPrecision.MINUTE,
+    )
+    group_key: models.CharField = models.CharField(max_length=128)
     last_content_update_at: models.DateTimeField = models.DateTimeField(
         null=True, blank=True
     )
@@ -31,11 +72,20 @@ class LaboratoryRelease(models.Model):
         verbose_name_plural = "Liberações Laboratoriais"
         constraints: ClassVar[list] = [
             models.UniqueConstraint(
-                fields=["integration", "patient", "released_at"],
-                name="lab_release_unique_group",
+                fields=["integration", "patient", "group_key"],
+                name="lab_release_unique_group_key",
             )
         ]
         indexes: ClassVar[list] = [models.Index(fields=["patient", "-released_at"])]
+
+    def save(self, *args, **kwargs):
+        if (
+            not self.group_key
+            and self.category == self.Category.LABORATORY
+            and self.released_at is not None
+        ):
+            self.group_key = compute_group_key(self.category, self.released_at)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"LaboratoryRelease({self.patient_id} @ {self.released_at})"
@@ -85,6 +135,47 @@ class LaboratoryResult(models.Model):
     )
     current_name: models.CharField = models.CharField(max_length=500)
     current_value: models.TextField = models.TextField()
+    identity_mode: models.CharField = models.CharField(
+        max_length=32, default="natural-v1"
+    )
+    category: models.CharField = models.CharField(
+        max_length=32,
+        choices=LaboratoryRelease.Category.choices,
+        default=LaboratoryRelease.Category.LABORATORY,
+    )
+    modality: models.CharField = models.CharField(max_length=16, null=True, blank=True)
+    source_key: models.CharField = models.CharField(
+        max_length=128, null=True, blank=True
+    )
+    solicitation_id: models.CharField = models.CharField(
+        max_length=64, null=True, blank=True
+    )
+    item_seq: models.PositiveIntegerField = models.PositiveIntegerField(
+        null=True, blank=True
+    )
+    service_unit: models.CharField = models.CharField(
+        max_length=255, null=True, blank=True
+    )
+    material: models.CharField = models.CharField(max_length=255, null=True, blank=True)
+    status: models.CharField = models.CharField(max_length=32, null=True, blank=True)
+    origin: models.CharField = models.CharField(max_length=128, null=True, blank=True)
+    order_date: models.DateField = models.DateField(null=True, blank=True)
+    received_at: models.DateTimeField = models.DateTimeField(null=True, blank=True)
+    released_at_precision: models.CharField = models.CharField(
+        max_length=16,
+        choices=LaboratoryRelease.ReleasedAtPrecision.choices,
+        default=LaboratoryRelease.ReleasedAtPrecision.MINUTE,
+    )
+    analytes: models.JSONField = models.JSONField(default=list, blank=True)
+    report_text: models.TextField = models.TextField(default="", blank=True)
+    diagnostic_impression: models.TextField = models.TextField(null=True, blank=True)
+    notes: models.TextField = models.TextField(null=True, blank=True)
+    reported_by: models.CharField = models.CharField(
+        max_length=500, null=True, blank=True
+    )
+    content_hash: models.CharField = models.CharField(
+        max_length=64, null=True, blank=True
+    )
     exam_group: models.CharField = models.CharField(
         max_length=50, null=True, blank=True
     )

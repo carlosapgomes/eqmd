@@ -28,8 +28,11 @@ from apps.labresults.services.bootstrap import bootstrap_patient_context
 from apps.labresults.services.client import HgproxyLaboratoryClient
 from apps.labresults.services.incremental import sync_patient_context_incremental
 from apps.labresults.services.selection import select_inpatient_contexts
-from apps.labresults.tests import browser_horizontal_fixture
 from apps.labresults.tests.browser_grouping_fixture import materialize_long_release
+from apps.labresults.tests.browser_horizontal_fixture import (
+    materialize_horizontal_releases,
+)
+from apps.labresults.tests.browser_pol_v1_fixture import materialize_pol_v1_stage
 from apps.labresults.tests.browser_settings import assert_browser_settings_safe
 from apps.labresults.tests.helpers import (
     RELEASED_AT,
@@ -105,6 +108,13 @@ def _expected_header_local() -> str:
     return text
 
 
+def _write_atomic_json(path: str, payload: Mapping[str, Any]) -> None:
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    os.replace(tmp_path, path)
+
+
 class LaboratoryBrowserFixture(StaticLiveServerTestCase):
     """Serves the real app and runs synthetic initial/correction flows."""
 
@@ -112,10 +122,6 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
     def setUpClass(cls):
         assert_browser_settings_safe()
         super().setUpClass()
-
-    @classmethod
-    def tearDownClass(cls):
-        super().tearDownClass()
 
     def setUp(self):
         super().setUp()
@@ -198,10 +204,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             created_by=doctor,
             updated_by=doctor,
         )
-        self._correction_applied = False
-        self._command_applied = False
-        self._long_applied = False
-        self._horizontal_applied = False
+        self._applied_stages: set[str] = set()
         handshake = {
             "run_id": run_id,
             "database": connection.settings_dict["NAME"],
@@ -319,10 +322,7 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             "old_value": old_value,
             "new_value": new_value,
         }
-        tmp_path = done_json + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
-        os.replace(tmp_path, done_json)
+        _write_atomic_json(done_json, payload)
 
     def _run_command_steps(self, patient_pk: uuid.UUID, responder: Any) -> list[str]:
         stage_settings = {
@@ -399,43 +399,43 @@ class LaboratoryBrowserFixture(StaticLiveServerTestCase):
             "omitted_value": "18-omitida",
             "command_outputs": outputs,
         }
-        tmp_path = done_json + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
-        os.replace(tmp_path, done_json)
+        _write_atomic_json(done_json, payload)
 
     def _poll_stage(self, sentinel_dir: str) -> None:
-        stages = (
+        ctx_args = (self._context, self.patient)
+        pol_args = (self._doctor, self.live_server_url)
+        stages: tuple[tuple[str, str, Any, tuple[Any, ...]], ...] = (
             (
                 "apply-correction",
                 "correction-applied.json",
-                "_correction_applied",
                 self._apply_browser_correction,
+                (),
             ),
-            (
-                "run-command",
-                "command-applied.json",
-                "_command_applied",
-                self._apply_browser_command,
-            ),
+            ("run-command", "command-applied.json", self._apply_browser_command, ()),
             (
                 "materialize-long-release",
                 "long-release.json",
-                "_long_applied",
-                lambda out: materialize_long_release(self._context, self.patient, out),
+                materialize_long_release,
+                ctx_args,
+            ),
+            (
+                "materialize-horizontal-releases",
+                "horizontal-releases.json",
+                materialize_horizontal_releases,
+                ctx_args,
+            ),
+            (
+                "materialize-pol-v1",
+                "pol-v1-applied.json",
+                materialize_pol_v1_stage,
+                pol_args,
             ),
         )
-        flag_path = os.path.join(sentinel_dir, "materialize-horizontal-releases")
-        if os.path.exists(flag_path) and not self._horizontal_applied:
-            done = os.path.join(sentinel_dir, "horizontal-releases.json")
-            materialize = browser_horizontal_fixture.materialize_horizontal_releases
-            materialize(self._context, self.patient, done)
-            self._horizontal_applied = True
-        for flag_name, json_name, attr, handler in stages:
+        for flag_name, json_name, handler, args in stages:
             flag_path = os.path.join(sentinel_dir, flag_name)
-            if os.path.exists(flag_path) and not getattr(self, attr):
-                handler(os.path.join(sentinel_dir, json_name))
-                setattr(self, attr, True)
+            if flag_name not in self._applied_stages and os.path.exists(flag_path):
+                handler(*args, os.path.join(sentinel_dir, json_name))
+                self._applied_stages.add(flag_name)
 
     def test_browser_fixture_ready(self):
         """Stay alive until the driver signals scenario completion."""

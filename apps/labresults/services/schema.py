@@ -1,21 +1,30 @@
-"""JSON schema decoders for hgproxy laboratory payloads (emenda E1)."""
+"""JSON schema decoders for hgproxy laboratory payloads (emenda E1, pol-v1)."""
 
-from dataclasses import replace
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 from apps.labresults.contracts import (
+    ALLOWED_ANALYTE_GROUPS,
+    ALLOWED_CATEGORIES,
     ALLOWED_CHANGE_TYPES,
     ALLOWED_DATA_STATES,
+    ALLOWED_IDENTITY_MODES,
+    ALLOWED_MODALITIES,
+    ALLOWED_RELEASED_AT_PRECISIONS,
     CoverageWindow,
     FeedChange,
     FeedPage,
     JsonDict,
     LaboratoryMeta,
     LabSchemaError,
+    RemoteAnalyte,
     RemoteRevisionItem,
     SnapshotPage,
 )
+
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+CONTENT_HASH_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def _req_str(mapping: JsonDict, key: str, *, allow_empty: bool = False) -> str:
@@ -78,6 +87,21 @@ def _parse_dt(raw: object, *, required: bool) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+def _parse_iso_date(raw: object) -> date:
+    if not isinstance(raw, str) or not ISO_DATE_RE.fullmatch(raw):
+        raise LabSchemaError("invalid_order_date")
+    try:
+        return date.fromisoformat(raw)
+    except ValueError as exc:
+        raise LabSchemaError("invalid_order_date") from exc
+
+
+def _parse_content_hash(raw: object) -> str:
+    if not isinstance(raw, str) or not CONTENT_HASH_RE.fullmatch(raw):
+        raise LabSchemaError("invalid_content_hash")
+    return raw
+
+
 def _as_dict(raw: object) -> JsonDict:
     if not isinstance(raw, dict):
         raise LabSchemaError("invalid_schema")
@@ -117,19 +141,80 @@ def _parse_meta(raw: object, expected_record: str) -> LaboratoryMeta:
     )
 
 
-def _classification_fields(
-    item: JsonDict,
-) -> tuple[str | None, str | None, int | None, int | None, str | None]:
-    return (
-        _opt_str(item, "exam_group"),
-        _opt_str(item, "exam_group_label"),
-        _opt_int(item, "exam_group_order", minimum=0),
-        _opt_int(item, "exam_item_order", minimum=0),
-        _opt_str(item, "exam_short_name"),
+def _parse_analyte(raw: object) -> RemoteAnalyte:
+    analyte = _as_dict(raw)
+    group = _req_str(analyte, "group")
+    if group not in ALLOWED_ANALYTE_GROUPS:
+        raise LabSchemaError("invalid_analyte_group")
+    return RemoteAnalyte(
+        section=_opt_str(analyte, "section"),
+        name=_req_str(analyte, "name"),
+        short_name=_req_str(analyte, "short_name"),
+        value_text=_req_str(analyte, "value_text", allow_empty=True),
+        unit=_opt_str(analyte, "unit"),
+        reference_range=_opt_str(analyte, "reference_range"),
+        group=group,
+        order=_req_int(analyte, "order", minimum=0),
     )
 
 
-def _build_core_remote_item(
+def _parse_analytes(raw: object) -> tuple[RemoteAnalyte, ...]:
+    if not isinstance(raw, list):
+        raise LabSchemaError("invalid_analytes")
+    return tuple(_parse_analyte(entry) for entry in raw)
+
+
+def _parse_precision(item: JsonDict) -> str:
+    precision = _req_str(item, "released_at_precision")
+    if precision not in ALLOWED_RELEASED_AT_PRECISIONS:
+        raise LabSchemaError("invalid_released_at_precision")
+    return precision
+
+
+def _parse_pol_v1_item(
+    item: JsonDict, record: str, released_at: datetime
+) -> RemoteRevisionItem:
+    category = _req_str(item, "category")
+    if category not in ALLOWED_CATEGORIES:
+        raise LabSchemaError("invalid_category")
+    modality = _opt_str(item, "modality")
+    if modality is not None and (
+        modality not in ALLOWED_MODALITIES or category != "imaging"
+    ):
+        raise LabSchemaError("invalid_modality")
+    return RemoteRevisionItem(
+        id=_req_uuid(item, "id"),
+        revision=_req_int(item, "revision", minimum=1),
+        record=record,
+        admission_id=_req_uuid(item, "admission_id"),
+        identity_mode="pol-v1",
+        source_key=_req_str(item, "source_key"),
+        solicitation_id=_req_str(item, "solicitation_id"),
+        item_seq=_req_int(item, "item_seq", minimum=0),
+        category=category,
+        modality=modality,
+        exam_name=_req_str(item, "exam_name"),
+        service_unit=_req_str(item, "service_unit", allow_empty=True),
+        material=_opt_str(item, "material"),
+        status=_req_str(item, "status", allow_empty=True),
+        origin=_opt_str(item, "origin"),
+        order_date=_parse_iso_date(item.get("order_date")),
+        received_at=_parse_dt(item.get("received_at"), required=False),
+        released_at=released_at,
+        released_at_precision=_parse_precision(item),
+        first_observed_at=_parse_dt(item.get("first_observed_at"), required=False),
+        observed_at=_parse_dt(item.get("observed_at"), required=False),
+        published_at=_parse_dt(item.get("published_at"), required=False),
+        analytes=_parse_analytes(item.get("analytes")),
+        report_text=_req_str(item, "report_text", allow_empty=True),
+        diagnostic_impression=_opt_str(item, "diagnostic_impression"),
+        notes=_opt_str(item, "notes"),
+        reported_by=_opt_str(item, "reported_by"),
+        content_hash=_parse_content_hash(item.get("content_hash")),
+    )
+
+
+def _parse_natural_v1_item(
     item: JsonDict, record: str, released_at: datetime
 ) -> RemoteRevisionItem:
     return RemoteRevisionItem(
@@ -137,35 +222,39 @@ def _build_core_remote_item(
         revision=_req_int(item, "revision", minimum=1),
         record=record,
         admission_id=_req_uuid(item, "admission_id"),
+        identity_mode="natural-v1",
+        source_key="",
+        solicitation_id="",
+        item_seq=0,
+        category="laboratory",
+        modality=None,
         exam_name=_req_str(item, "exam_name"),
-        value_text=_req_str(item, "value_text", allow_empty=True),
-        released_at=released_at,
-        released_at_precision=_req_str(item, "released_at_precision"),
-        unit=_opt_str(item, "unit"),
-        reference_range=_opt_str(item, "reference_range"),
+        service_unit="",
         material=_opt_str(item, "material"),
-        source_result_id=_opt_str(item, "source_result_id"),
-        identity_mode=_req_str(item, "identity_mode"),
+        status="",
+        origin=None,
+        order_date=released_at.date(),
+        received_at=None,
+        released_at=released_at,
+        released_at_precision=_parse_precision(item),
         first_observed_at=_parse_dt(item.get("first_observed_at"), required=False),
         observed_at=_parse_dt(item.get("observed_at"), required=False),
         published_at=_parse_dt(item.get("published_at"), required=False),
-    )
-
-
-def _build_remote_item(
-    item: JsonDict, record: str, released_at: datetime
-) -> RemoteRevisionItem:
-    base = _build_core_remote_item(item, record, released_at)
-    exam_group, exam_group_label, exam_group_order, exam_item_order, short_name = (
-        _classification_fields(item)
-    )
-    return replace(
-        base,
-        exam_group=exam_group,
-        exam_group_label=exam_group_label,
-        exam_group_order=exam_group_order,
-        exam_item_order=exam_item_order,
-        exam_short_name=short_name,
+        analytes=(),
+        report_text="",
+        diagnostic_impression=None,
+        notes=None,
+        reported_by=None,
+        content_hash="",
+        value_text=_req_str(item, "value_text", allow_empty=True),
+        unit=_opt_str(item, "unit"),
+        reference_range=_opt_str(item, "reference_range"),
+        source_result_id=_opt_str(item, "source_result_id"),
+        exam_group=_opt_str(item, "exam_group"),
+        exam_group_label=_opt_str(item, "exam_group_label"),
+        exam_group_order=_opt_int(item, "exam_group_order", minimum=0),
+        exam_item_order=_opt_int(item, "exam_item_order", minimum=0),
+        exam_short_name=_opt_str(item, "exam_short_name"),
     )
 
 
@@ -176,7 +265,12 @@ def _parse_item(raw: object, expected_record: str) -> RemoteRevisionItem:
         raise LabSchemaError("record_mismatch")
     released_at = _parse_dt(item.get("released_at"), required=True)
     assert released_at is not None
-    return _build_remote_item(item, record, released_at)
+    identity_mode = _req_str(item, "identity_mode")
+    if identity_mode not in ALLOWED_IDENTITY_MODES:
+        raise LabSchemaError("invalid_identity_mode")
+    if identity_mode == "pol-v1":
+        return _parse_pol_v1_item(item, record, released_at)
+    return _parse_natural_v1_item(item, record, released_at)
 
 
 def parse_snapshot_page(payload: JsonDict, expected_record: str) -> SnapshotPage:

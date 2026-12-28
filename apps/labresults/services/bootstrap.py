@@ -1,4 +1,4 @@
-"""Initial snapshot bootstrap selecting only the latest release > B (D3, D4, D6)."""
+"""Initial snapshot bootstrap selecting lean per-category baseline > B (D3, D4, D6)."""
 
 from datetime import datetime
 from uuid import UUID
@@ -32,31 +32,70 @@ GLOBAL_ERRORS = (
     LabConfigurationError,
     LabCursorSigningUnavailableError,
 )
+NON_LAB_CATEGORIES = ("imaging", "pathology", "other")
+
+BootstrapGroup = tuple[datetime, tuple[RemoteRevisionItem, ...]]
 
 
-class _MaxGroupAccumulator:
-    """Keep only the single newest eligible release group in memory during paging."""
+class _PerCategoryAccumulator:
+    """Keep newest lab release group plus newest exam per non-lab category > B."""
 
     def __init__(self, admission_started_at: datetime) -> None:
         self._boundary = admission_started_at
-        self.max_released_at: datetime | None = None
-        self.items: dict[UUID, RemoteRevisionItem] = {}
+        self.lab_max_released_at: datetime | None = None
+        self.lab_items: dict[UUID, RemoteRevisionItem] = {}
+        self.non_lab_items: dict[str, RemoteRevisionItem] = {}
         self.last_page: SnapshotPage | None = None
+
+    @staticmethod
+    def _non_lab_sort_key(item: RemoteRevisionItem) -> tuple[datetime, str, str]:
+        return (item.released_at, item.source_key, str(item.id))
+
+    def _consume_lab_item(self, item: RemoteRevisionItem) -> None:
+        if (
+            self.lab_max_released_at is None
+            or item.released_at > self.lab_max_released_at
+        ):
+            self.lab_max_released_at = item.released_at
+            self.lab_items = {item.id: item}
+            return
+        if item.released_at == self.lab_max_released_at:
+            existing = self.lab_items.get(item.id)
+            if existing is not None and existing != item:
+                raise LabSchemaError("conflicting_duplicate_in_snapshot")
+            self.lab_items[item.id] = item
+
+    def _consume_non_lab_item(self, item: RemoteRevisionItem) -> None:
+        current = self.non_lab_items.get(item.category)
+        if current is None:
+            self.non_lab_items[item.category] = item
+            return
+        if current.id == item.id:
+            if current != item:
+                raise LabSchemaError("conflicting_duplicate_in_snapshot")
+            return
+        if self._non_lab_sort_key(item) > self._non_lab_sort_key(current):
+            self.non_lab_items[item.category] = item
 
     def consume_page(self, page: SnapshotPage) -> None:
         self.last_page = page
         for item in page.results:
             if item.released_at <= self._boundary:
                 continue
-            if self.max_released_at is None or item.released_at > self.max_released_at:
-                self.max_released_at = item.released_at
-                self.items = {item.id: item}
-                continue
-            if item.released_at == self.max_released_at:
-                existing = self.items.get(item.id)
-                if existing is not None and existing != item:
-                    raise LabSchemaError("conflicting_duplicate_in_snapshot")
-                self.items[item.id] = item
+            if item.category == "laboratory":
+                self._consume_lab_item(item)
+            else:
+                self._consume_non_lab_item(item)
+
+    def selected_groups(self) -> tuple[BootstrapGroup, ...]:
+        groups: list[BootstrapGroup] = []
+        if self.lab_max_released_at is not None and self.lab_items:
+            groups.append((self.lab_max_released_at, tuple(self.lab_items.values())))
+        for category in NON_LAB_CATEGORIES:
+            item = self.non_lab_items.get(category)
+            if item is not None:
+                groups.append((item.released_at, (item,)))
+        return tuple(groups)
 
 
 def _coverage_allows_empty_baseline(
@@ -73,8 +112,8 @@ def _traverse_snapshot(
     client: HgproxyLaboratoryClient,
     context: SelectedPatientContext,
     page_size: int,
-) -> tuple[SnapshotPage, datetime | None, tuple[RemoteRevisionItem, ...]]:
-    accumulator = _MaxGroupAccumulator(context.admission_started_at)
+) -> tuple[SnapshotPage, tuple[BootstrapGroup, ...]]:
+    accumulator = _PerCategoryAccumulator(context.admission_started_at)
     for page in client.iter_laboratory_snapshot_pages(
         record=context.normalized_record,
         released_from=context.admission_started_at,
@@ -84,7 +123,7 @@ def _traverse_snapshot(
     last_page = accumulator.last_page
     if last_page is None or not last_page.changes_cursor:
         raise LabSchemaError("missing_changes_cursor")
-    return last_page, accumulator.max_released_at, tuple(accumulator.items.values())
+    return last_page, accumulator.selected_groups()
 
 
 def coverage_allows_empty_baseline(
@@ -99,8 +138,8 @@ def traverse_bootstrap_snapshot(
     context: SelectedPatientContext,
     *,
     page_size: int = DEFAULT_SNAPSHOT_PAGE_SIZE,
-) -> tuple[SnapshotPage, datetime | None, tuple[RemoteRevisionItem, ...]]:
-    """Pure snapshot traversal selecting only the newest release > B."""
+) -> tuple[SnapshotPage, tuple[BootstrapGroup, ...]]:
+    """Pure snapshot traversal selecting the lean per-category baseline > B."""
     return _traverse_snapshot(client, context, page_size)
 
 
@@ -110,19 +149,17 @@ def _apply_bootstrap_decision(
     state_id: int,
     expected_generation: int,
     last_page: SnapshotPage,
-    max_released_at: datetime | None,
-    selected_items: tuple[RemoteRevisionItem, ...],
+    selected_groups: tuple[BootstrapGroup, ...],
 ) -> BootstrapOutcome:
     assert last_page.changes_cursor is not None
-    if max_released_at is not None:
+    if selected_groups:
         return commit_bootstrap_result(
             context=context,
             state_id=state_id,
             expected_generation=expected_generation,
             changes_cursor=last_page.changes_cursor,
             meta=last_page.meta,
-            selected_released_at=max_released_at,
-            selected_items=selected_items,
+            selected_groups=selected_groups,
         )
     if _coverage_allows_empty_baseline(last_page, context.admission_started_at):
         return commit_bootstrap_result(
@@ -131,8 +168,7 @@ def _apply_bootstrap_decision(
             expected_generation=expected_generation,
             changes_cursor=last_page.changes_cursor,
             meta=last_page.meta,
-            selected_released_at=None,
-            selected_items=(),
+            selected_groups=(),
         )
     return record_bootstrap_pending(
         context=context,
@@ -149,16 +185,13 @@ def _execute_bootstrap(
     expected_generation: int,
     page_size: int,
 ) -> BootstrapOutcome:
-    last_page, max_released_at, selected_items = _traverse_snapshot(
-        client, context, page_size
-    )
+    last_page, selected_groups = _traverse_snapshot(client, context, page_size)
     return _apply_bootstrap_decision(
         context=context,
         state_id=state_id,
         expected_generation=expected_generation,
         last_page=last_page,
-        max_released_at=max_released_at,
-        selected_items=selected_items,
+        selected_groups=selected_groups,
     )
 
 

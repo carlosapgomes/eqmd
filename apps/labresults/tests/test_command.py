@@ -586,3 +586,535 @@ class SyncLabResultsCommandTests(TestCase):
         self.assertEqual(p1_new_state.phase, LaboratorySyncState.Phase.BOOTSTRAP)
         self.assertEqual(p1_new_state.last_error_code, "revision_payload_conflict")
         self.assertEqual(LaboratoryRelease.objects.filter(patient=p2).count(), 1)
+
+    def test_dry_run_pol_v1_bootstrap_and_regrouping_parity(self) -> None:
+        from apps.labresults.tests.helpers import (
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00420", admission_datetime=B0
+        )
+        t_date = datetime(2026, 11, 21, 0, 0, tzinfo=UTC)
+        t_min = datetime(2026, 11, 21, 13, 15, tzinfo=UTC)
+        lab_id, img_id = uuid.uuid4(), uuid.uuid4()
+        boot_snap = _snap(
+            "420",
+            [
+                make_pol_revision_payload(
+                    record="420",
+                    category="laboratory",
+                    exam_name="HB",
+                    released_at=t_date,
+                    released_at_precision="date",
+                    result_id=lab_id,
+                    content_hash="1" * 64,
+                ),
+                make_pol_revision_payload(
+                    record="420",
+                    category="imaging",
+                    modality="usg",
+                    exam_name="USG",
+                    released_at=t_date,
+                    released_at_precision="date",
+                    result_id=img_id,
+                    content_hash="2" * 64,
+                ),
+            ],
+            changes_cursor="cur-pol-0",
+        )
+        self._assert_dry_run_matches_real(
+            patient.pk,
+            boot_snap,
+            ("created_releases=2", "created_items=2", "reasons=imported:1"),
+        )
+
+        inc_feed = make_feed_payload(
+            record="420",
+            has_more=False,
+            next_cursor="cur-pol-1",
+            changes=[
+                make_pol_feed_change(
+                    record="420",
+                    sequence=1,
+                    change_type="updated",
+                    category="imaging",
+                    modality="usg",
+                    exam_name="USG",
+                    released_at=t_min,
+                    released_at_precision="minute",
+                    revision=2,
+                    result_id=img_id,
+                    content_hash="3" * 64,
+                )
+            ],
+        )
+        before_inc = _db_snapshot()
+        dry_inc = _run_cmd(
+            lambda *_, **__: json_response(inc_feed),
+            "--dry-run",
+            "--patient",
+            str(patient.pk),
+        ).getvalue()
+        self.assertEqual(_db_snapshot(), before_inc)
+        real_inc = _run_cmd(
+            lambda *_, **__: json_response(inc_feed),
+            "--patient",
+            str(patient.pk),
+        ).getvalue()
+        for token in ("updated_releases=1", "updated_items=1", "created_releases=0"):
+            self.assertIn(token, dry_inc)
+            self.assertIn(token, real_inc)
+
+        # Laboratory move into an existing target release -> dry-run and real parity.
+        t_target = datetime(2026, 11, 21, 16, 0, tzinfo=UTC)
+        lab_target_id = uuid.uuid4()
+        create_target_feed = make_feed_payload(
+            record="420",
+            has_more=False,
+            next_cursor="cur-pol-2",
+            changes=[
+                make_pol_feed_change(
+                    record="420",
+                    sequence=2,
+                    change_type="created",
+                    category="laboratory",
+                    exam_name="NA",
+                    released_at=t_target,
+                    result_id=lab_target_id,
+                    content_hash="4" * 64,
+                )
+            ],
+        )
+        enrich_target = _snap(
+            "420",
+            [
+                make_pol_revision_payload(
+                    record="420",
+                    category="laboratory",
+                    exam_name="NA",
+                    released_at=t_target,
+                    result_id=lab_target_id,
+                    content_hash="4" * 64,
+                )
+            ],
+        )
+        _run_cmd(
+            lambda url, *_, **__: json_response(
+                enrich_target if "/laboratory-results" in url else create_target_feed
+            ),
+            "--patient",
+            str(patient.pk),
+        )
+        move_feed = make_feed_payload(
+            record="420",
+            has_more=False,
+            next_cursor="cur-pol-3",
+            changes=[
+                make_pol_feed_change(
+                    record="420",
+                    sequence=3,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="HB",
+                    released_at=t_target,
+                    released_at_precision="minute",
+                    revision=2,
+                    result_id=lab_id,
+                    content_hash="5" * 64,
+                )
+            ],
+        )
+        before_move = _db_snapshot()
+        dry_move = _run_cmd(
+            lambda *_, **__: json_response(move_feed),
+            "--dry-run",
+            "--patient",
+            str(patient.pk),
+        ).getvalue()
+        self.assertEqual(_db_snapshot(), before_move)
+        real_move = _run_cmd(
+            lambda *_, **__: json_response(move_feed),
+            "--patient",
+            str(patient.pk),
+        ).getvalue()
+        for token in ("updated_releases=1", "updated_items=1", "created_releases=0"):
+            self.assertIn(token, dry_move)
+            self.assertIn(token, real_move)
+        self.assertEqual(
+            LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 2
+        )
+
+    def test_dry_run_pol_v1_move_into_soft_deleted_release_parity(self) -> None:
+        from apps.labresults.tests.helpers import (
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00421", admission_datetime=B0
+        )
+        t_keep = datetime(2026, 11, 21, 10, 0, tzinfo=UTC)
+        t_soft = datetime(2026, 11, 21, 12, 30, tzinfo=UTC)
+        t_soft2 = datetime(2026, 11, 21, 14, 0, tzinfo=UTC)
+        t_temp = datetime(2026, 11, 21, 16, 0, tzinfo=UTC)
+        id_a, id_b, id_c, id_d = (
+            uuid.uuid4(),
+            uuid.uuid4(),
+            uuid.uuid4(),
+            uuid.uuid4(),
+        )
+
+        boot_snap = _snap(
+            "421",
+            [
+                make_pol_revision_payload(
+                    record="421",
+                    category="laboratory",
+                    exam_name="HB",
+                    released_at=t_keep,
+                    released_at_precision="minute",
+                    result_id=id_a,
+                    content_hash="1" * 64,
+                ),
+                make_pol_revision_payload(
+                    record="421",
+                    category="laboratory",
+                    exam_name="NA",
+                    released_at=t_keep,
+                    released_at_precision="minute",
+                    result_id=id_b,
+                    content_hash="2" * 64,
+                ),
+            ],
+            changes_cursor="cur-sd-0",
+        )
+        _run_cmd(
+            lambda *_, **__: json_response(boot_snap), "--patient", str(patient.pk)
+        )
+
+        # Create t_soft (minute) and t_soft2 (minute), then empty both by moving into t_keep.
+        create_soft_feed = make_feed_payload(
+            record="421",
+            has_more=False,
+            next_cursor="cur-sd-1",
+            changes=[
+                make_pol_feed_change(
+                    record="421",
+                    sequence=1,
+                    change_type="created",
+                    category="laboratory",
+                    exam_name="K",
+                    released_at=t_soft,
+                    released_at_precision="minute",
+                    result_id=id_c,
+                    content_hash="3" * 64,
+                ),
+                make_pol_feed_change(
+                    record="421",
+                    sequence=2,
+                    change_type="created",
+                    category="laboratory",
+                    exam_name="UREIA",
+                    released_at=t_soft2,
+                    released_at_precision="minute",
+                    result_id=id_d,
+                    content_hash="4" * 64,
+                ),
+            ],
+        )
+        enrich_soft1 = _snap(
+            "421",
+            [
+                make_pol_revision_payload(
+                    record="421",
+                    category="laboratory",
+                    exam_name="K",
+                    released_at=t_soft,
+                    released_at_precision="minute",
+                    result_id=id_c,
+                    content_hash="3" * 64,
+                )
+            ],
+        )
+        enrich_soft2 = _snap(
+            "421",
+            [
+                make_pol_revision_payload(
+                    record="421",
+                    category="laboratory",
+                    exam_name="UREIA",
+                    released_at=t_soft2,
+                    released_at_precision="minute",
+                    result_id=id_d,
+                    content_hash="4" * 64,
+                )
+            ],
+        )
+
+        def create_responder(url: str, *_: Any, **__: Any) -> HttpResponse:
+            if "/laboratory-results" in url:
+                if "12%3A30" in url or "12:30" in url:
+                    return json_response(enrich_soft1)
+                return json_response(enrich_soft2)
+            return json_response(create_soft_feed)
+
+        _run_cmd(create_responder, "--patient", str(patient.pk))
+
+        empty_soft_feed = make_feed_payload(
+            record="421",
+            has_more=False,
+            next_cursor="cur-sd-2",
+            changes=[
+                make_pol_feed_change(
+                    record="421",
+                    sequence=3,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="K",
+                    released_at=t_keep,
+                    released_at_precision="minute",
+                    revision=2,
+                    result_id=id_c,
+                    content_hash="5" * 64,
+                ),
+                make_pol_feed_change(
+                    record="421",
+                    sequence=4,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="UREIA",
+                    released_at=t_keep,
+                    released_at_precision="minute",
+                    revision=2,
+                    result_id=id_d,
+                    content_hash="6" * 64,
+                ),
+            ],
+        )
+        _run_cmd(
+            lambda *_, **__: json_response(empty_soft_feed),
+            "--patient",
+            str(patient.pk),
+        )
+        self.assertEqual(
+            LaboratoryReleaseEvent.objects.filter(patient=patient).count(), 1
+        )
+
+        # Case 1: Move item from multi-item release back into soft-deleted t_soft with date precision.
+        restore_feed = make_feed_payload(
+            record="421",
+            has_more=False,
+            next_cursor="cur-sd-3",
+            changes=[
+                make_pol_feed_change(
+                    record="421",
+                    sequence=5,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="HB",
+                    released_at=t_soft,
+                    released_at_precision="date",
+                    revision=2,
+                    result_id=id_a,
+                    content_hash="7" * 64,
+                )
+            ],
+        )
+        before_restore = _db_snapshot()
+        dry_restore = _run_cmd(
+            lambda *_, **__: json_response(restore_feed),
+            "--dry-run",
+            "--patient",
+            str(patient.pk),
+        ).getvalue()
+        self.assertEqual(_db_snapshot(), before_restore)
+        real_restore = _run_cmd(
+            lambda *_, **__: json_response(restore_feed),
+            "--patient",
+            str(patient.pk),
+        ).getvalue()
+        for token in (
+            "created_releases=1",
+            "updated_releases=0",
+            "created_items=0",
+            "updated_items=1",
+        ):
+            self.assertIn(token, dry_restore)
+            self.assertIn(token, real_restore)
+
+        rel_soft = LaboratoryRelease.objects.get(
+            patient=patient, group_key=f"lab:{t_soft.astimezone(UTC).isoformat()}"
+        )
+        self.assertIsNone(rel_soft.last_content_update_at)
+        self.assertEqual(rel_soft.released_at_precision, "date")
+        self.assertFalse(
+            LaboratoryReleaseEvent.all_objects.get(release=rel_soft).is_deleted
+        )
+
+        # Case 2: Single-item source created on same page -> previously soft-deleted t_soft2.
+        id_e = uuid.uuid4()
+        same_page_feed = make_feed_payload(
+            record="421",
+            has_more=False,
+            next_cursor="cur-sd-4",
+            changes=[
+                make_pol_feed_change(
+                    record="421",
+                    sequence=6,
+                    change_type="created",
+                    category="laboratory",
+                    exam_name="CR",
+                    released_at=t_temp,
+                    released_at_precision="minute",
+                    result_id=id_e,
+                    content_hash="8" * 64,
+                ),
+                make_pol_feed_change(
+                    record="421",
+                    sequence=7,
+                    change_type="updated",
+                    category="laboratory",
+                    exam_name="CR",
+                    released_at=t_soft2,
+                    released_at_precision="date",
+                    revision=2,
+                    result_id=id_e,
+                    content_hash="9" * 64,
+                ),
+            ],
+        )
+        enrich_temp = _snap(
+            "421",
+            [
+                make_pol_revision_payload(
+                    record="421",
+                    category="laboratory",
+                    exam_name="CR",
+                    released_at=t_temp,
+                    released_at_precision="minute",
+                    result_id=id_e,
+                    content_hash="8" * 64,
+                )
+            ],
+        )
+
+        def same_page_responder(url: str, *_: Any, **__: Any) -> HttpResponse:
+            if "/laboratory-results" in url:
+                return json_response(enrich_temp)
+            return json_response(same_page_feed)
+
+        before_same_page = _db_snapshot()
+        dry_same_page = _run_cmd(
+            same_page_responder, "--dry-run", "--patient", str(patient.pk)
+        ).getvalue()
+        self.assertEqual(_db_snapshot(), before_same_page)
+        real_same_page = _run_cmd(
+            same_page_responder, "--patient", str(patient.pk)
+        ).getvalue()
+        for token in (
+            "created_releases=2",
+            "updated_releases=0",
+            "created_items=1",
+            "updated_items=1",
+        ):
+            self.assertIn(token, dry_same_page)
+            self.assertIn(token, real_same_page)
+
+        rel_soft2 = LaboratoryRelease.objects.get(
+            patient=patient, group_key=f"lab:{t_soft2.astimezone(UTC).isoformat()}"
+        )
+        self.assertIsNone(rel_soft2.last_content_update_at)
+        self.assertEqual(rel_soft2.released_at_precision, "date")
+
+
+class ResetLabSyncCursorsCommandTests(TestCase):
+    doctor: EqmdCustomUser
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.doctor = make_user("reset-cmd-doctor")
+
+    def test_requires_confirm_flag_and_leaves_db_unchanged(self) -> None:
+        p1, _ = make_admitted_patient(
+            self.doctor, record_number="00430", admission_datetime=B0
+        )
+        _bootstrap_empty(p1.pk, "430", "cur-keep")
+        before = _db_snapshot()
+        with self.assertRaises(CommandError) as ctx:
+            call_command("reset_lab_sync_cursors")
+        self.assertIn("--confirm", str(ctx.exception))
+        self.assertEqual(_db_snapshot(), before)
+
+    def test_confirm_resets_states_without_touching_clinical_rows(self) -> None:
+        p1, _ = make_admitted_patient(
+            self.doctor, record_number="00431", admission_datetime=B0
+        )
+        p2, _ = make_admitted_patient(
+            self.doctor, record_number="00432", admission_datetime=B0
+        )
+        r1 = B0 + timedelta(hours=2)
+        snap1 = _snap("431", [_rev("431", "Hb", "12.0", r1)], changes_cursor="cur-p1")
+        _run_cmd(lambda *_, **__: json_response(snap1), "--patient", str(p1.pk))
+        _bootstrap_empty(p2.pk, "432", "cur-p2")
+
+        s1_before = LaboratorySyncState.objects.get(patient=p1)
+        s2_before = LaboratorySyncState.objects.get(patient=p2)
+        clinical_before = (
+            LaboratoryRelease.objects.count(),
+            LaboratoryReleaseEvent.objects.count(),
+            LaboratoryResult.objects.count(),
+            LaboratoryResultRevision.objects.count(),
+        )
+
+        # Single patient reset first.
+        out_one = StringIO()
+        call_command(
+            "reset_lab_sync_cursors",
+            "--confirm",
+            "--patient",
+            str(p1.pk),
+            stdout=out_one,
+        )
+        s1_after = LaboratorySyncState.objects.get(patient=p1)
+        s2_mid = LaboratorySyncState.objects.get(patient=p2)
+        self.assertEqual(s1_after.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertIsNone(s1_after.changes_cursor)
+        self.assertEqual(s1_after.generation, s1_before.generation + 1)
+        self.assertEqual(s1_after.last_attempt_status, "cutover_reset")
+        self.assertEqual(s2_mid.phase, LaboratorySyncState.Phase.READY)
+        self.assertEqual(s2_mid.changes_cursor, "cur-p2")
+
+        # Global reset resets remaining READY state too.
+        out_all = StringIO()
+        call_command("reset_lab_sync_cursors", "--confirm", stdout=out_all)
+        s2_after = LaboratorySyncState.objects.get(patient=p2)
+        self.assertEqual(s2_after.phase, LaboratorySyncState.Phase.BOOTSTRAP)
+        self.assertIsNone(s2_after.changes_cursor)
+        self.assertEqual(s2_after.generation, s2_before.generation + 1)
+        self.assertEqual(s2_after.last_attempt_status, "cutover_reset")
+        self.assertEqual(
+            (
+                LaboratoryRelease.objects.count(),
+                LaboratoryReleaseEvent.objects.count(),
+                LaboratoryResult.objects.count(),
+                LaboratoryResultRevision.objects.count(),
+            ),
+            clinical_before,
+        )
+
+    def test_global_reset_acquires_advisory_lock(self) -> None:
+        from apps.labresults.services.locking import IntegrationAdvisoryLock
+
+        p1, _ = make_admitted_patient(
+            self.doctor, record_number="00433", admission_datetime=B0
+        )
+        _bootstrap_empty(p1.pk, "433", "cur-locked")
+        with IntegrationAdvisoryLock() as lock:
+            self.assertTrue(lock.acquired)
+            with self.assertRaises(CommandError):
+                call_command("reset_lab_sync_cursors", "--confirm")
+        state = LaboratorySyncState.objects.get(patient=p1)
+        self.assertEqual(state.phase, LaboratorySyncState.Phase.READY)
+        self.assertEqual(state.changes_cursor, "cur-locked")

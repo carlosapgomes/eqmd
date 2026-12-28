@@ -430,3 +430,185 @@ class RevisionMonotonicityAndConflictTests(TestCase):
         self.assertEqual(
             LaboratorySyncState.objects.get(patient=p2).changes_cursor, "c2"
         )
+
+
+class PolV1RevisionReconciliationTests(TestCase):
+    doctor: EqmdCustomUser
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.doctor = make_user("pol-rev-doctor")
+
+    def test_pol_v1_content_hash_replay_conflict_and_revision_bump(self) -> None:
+        from apps.labresults.tests.helpers import (
+            make_analyte_payload,
+            make_pol_feed_change,
+            make_pol_revision_payload,
+        )
+
+        patient, _ = make_admitted_patient(
+            self.doctor, record_number="00610", admission_datetime=B0
+        )
+        r_rel = B0 + timedelta(hours=3)
+        rid = uuid.uuid4()
+        hash_v1 = "1" * 64
+        hash_v2 = "2" * 64
+        initial_item = make_pol_revision_payload(
+            record="610",
+            exam_name="HEMOGRAMA COMPLETO",
+            released_at=r_rel,
+            revision=1,
+            result_id=rid,
+            analytes=[
+                make_analyte_payload(
+                    name="Hemoglobina", short_name="Hb", value_text="11.2"
+                )
+            ],
+            content_hash=hash_v1,
+        )
+        ctx = bootstrap_ready_context(
+            patient, "610", B0, items=[initial_item], changes_cursor="c-0"
+        )
+        release = LaboratoryRelease.objects.get(patient=patient)
+        self.assertIsNone(release.last_content_update_at)
+        rev1 = LaboratoryResultRevision.objects.get(result__external_result_id=rid)
+        self.assertEqual(rev1.content_hash, hash_v1)
+        self.assertIsNotNone(rev1.payload_snapshot)
+
+        # Replay same (id, revision) with same content_hash -> noop, no update timestamp bump.
+        replay_feed = make_feed_payload(
+            record="610",
+            has_more=False,
+            next_cursor="c-1",
+            changes=[
+                make_pol_feed_change(
+                    record="610",
+                    sequence=1,
+                    change_type="updated",
+                    released_at=r_rel,
+                    revision=1,
+                    result_id=rid,
+                    analytes=[
+                        make_analyte_payload(
+                            name="Hemoglobina", short_name="Hb", value_text="11.2"
+                        )
+                    ],
+                    content_hash=hash_v1,
+                )
+            ],
+        )
+        client_replay = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(replay_feed))
+        )
+        self.assertEqual(
+            sync_patient_context_incremental(client_replay, ctx).status, "noop"
+        )
+        release.refresh_from_db()
+        self.assertIsNone(release.last_content_update_at)
+        self.assertEqual(
+            LaboratoryResultRevision.objects.filter(
+                result__external_result_id=rid
+            ).count(),
+            1,
+        )
+
+        # Same (id, revision) with different content_hash -> revision_payload_conflict.
+        conflict_feed = make_feed_payload(
+            record="610",
+            has_more=False,
+            next_cursor="c-bad",
+            changes=[
+                make_pol_feed_change(
+                    record="610",
+                    sequence=2,
+                    change_type="updated",
+                    released_at=r_rel,
+                    revision=1,
+                    result_id=rid,
+                    content_hash="9" * 64,
+                )
+            ],
+        )
+        client_conflict = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(conflict_feed))
+        )
+        conflict_out = sync_patient_context_incremental(client_conflict, ctx)
+        self.assertEqual(
+            (conflict_out.status, conflict_out.reason_code),
+            ("failed", "revision_payload_conflict"),
+        )
+        self.assertEqual(
+            LaboratorySyncState.objects.get(patient=patient).changes_cursor, "c-1"
+        )
+
+        # revision + 1 with same content_hash -> unchanged, no update timestamp bump.
+        same_hash_feed = make_feed_payload(
+            record="610",
+            has_more=False,
+            next_cursor="c-2",
+            changes=[
+                make_pol_feed_change(
+                    record="610",
+                    sequence=3,
+                    change_type="updated",
+                    released_at=r_rel,
+                    revision=2,
+                    result_id=rid,
+                    analytes=[
+                        make_analyte_payload(
+                            name="Hemoglobina", short_name="Hb", value_text="11.2"
+                        )
+                    ],
+                    content_hash=hash_v1,
+                )
+            ],
+        )
+        client_same_hash = HgproxyLaboratoryClient(
+            CONFIG,
+            transport=FakeHttpTransport(lambda *_: json_response(same_hash_feed)),
+        )
+        self.assertEqual(
+            sync_patient_context_incremental(client_same_hash, ctx).status, "noop"
+        )
+        release.refresh_from_db()
+        self.assertIsNone(release.last_content_update_at)
+
+        # revision + 1 (rev 3) with different content_hash -> updated, snapshot stored, card updated.
+        update_feed = make_feed_payload(
+            record="610",
+            has_more=False,
+            next_cursor="c-3",
+            changes=[
+                make_pol_feed_change(
+                    record="610",
+                    sequence=4,
+                    change_type="updated",
+                    released_at=r_rel,
+                    revision=3,
+                    result_id=rid,
+                    analytes=[
+                        make_analyte_payload(
+                            name="Hemoglobina", short_name="Hb", value_text="13.1"
+                        )
+                    ],
+                    report_text="LAUDO ATUALIZADO",
+                    content_hash=hash_v2,
+                )
+            ],
+        )
+        client_update = HgproxyLaboratoryClient(
+            CONFIG, transport=FakeHttpTransport(lambda *_: json_response(update_feed))
+        )
+        self.assertEqual(
+            sync_patient_context_incremental(client_update, ctx).status, "updated"
+        )
+        release.refresh_from_db()
+        self.assertIsNotNone(release.last_content_update_at)
+        result = LaboratoryResult.objects.get(external_result_id=rid)
+        self.assertEqual(result.content_hash, hash_v2)
+        self.assertEqual(result.report_text, "LAUDO ATUALIZADO")
+        self.assertEqual(result.analytes[0]["value_text"], "13.1")
+        rev3 = LaboratoryResultRevision.objects.get(result=result, revision=3)
+        self.assertEqual(rev3.content_hash, hash_v2)
+        self.assertIsInstance(rev3.payload_snapshot, dict)
+        self.assertEqual(rev3.payload_snapshot["analytes"][0]["value_text"], "13.1")

@@ -1,16 +1,28 @@
 {% extends "events/partials/event_card_base.html" %}
 {% comment %}
-Laboratory release card (type 4 linked subclass) and neutral legacy fallback.
+Laboratory/exam release card (type 4 linked subclass) and neutral legacy fallback.
 Lab cards reuse the generic .copy-content-btn handler (no truncation);
 legacy type-4 events without the subclass render escaped, without links.
 {% endcomment %}
+
+{% block event_time %}
+{% if event.is_laboratory_release %}
+<time datetime="{{ event.lab_released_at_attr }}"
+      class="text-muted small">
+    <i class="bi bi-clock me-1" aria-hidden="true"></i>
+    {{ event.lab_released_at_display }}
+</time>
+{% else %}
+{{ block.super }}
+{% endif %}
+{% endblock event_time %}
 
 {% block event_actions %}
 {% if event.is_laboratory_release %}
 <div class="btn-group btn-group-sm">
     <a href="{{ event.get_absolute_url }}"
        class="btn btn-outline-primary btn-sm"
-       aria-label="Visualizar resultados laboratoriais completos"
+       aria-label="{% if event.lab_is_pol_v1 %}Visualizar {{ event.lab_subtype_header }} completo{% else %}Visualizar resultados laboratoriais completos{% endif %}"
        data-bs-toggle="tooltip" data-bs-placement="top" title="Ver detalhes">
         <i class="bi bi-eye" aria-hidden="true"></i>
         <span class="visually-hidden">Visualizar</span>
@@ -28,6 +40,84 @@ legacy type-4 events without the subclass render escaped, without links.
 
 {% block event_content %}
 {% if event.is_laboratory_release %}
+{% if event.lab_is_pol_v1 %}
+<div class="d-flex align-items-center flex-wrap gap-2 mb-1">
+    <span class="badge bg-secondary-subtle text-secondary-emphasis lab-subtype-header">{{ event.lab_subtype_header }}</span>
+    {% if event.lab_modality_label %}
+    <span class="badge bg-info-subtle text-info-emphasis lab-modality-badge">{{ event.lab_modality_label }}</span>
+    {% endif %}
+    <small class="text-muted">Importado automaticamente pelo sistema</small>
+</div>
+{% if event.lab_category == "laboratory" %}
+{% if event.lab_collapsed %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+    <span class="text-muted small{% if event.lab_horizontal %} lab-horizontal-summary{% endif %}">{{ event.lab_summary }}</span>
+    <button type="button"
+            class="btn btn-outline-secondary btn-sm lab-collapse-toggle{% if event.lab_horizontal %} lab-horizontal-toggle{% endif %}"
+            data-bs-toggle="collapse"
+            data-bs-target="#lab-items-{{ event.pk }}"
+            aria-expanded="false"
+            aria-controls="lab-items-{{ event.pk }}">
+        <span class="lab-toggle-closed"><i class="bi bi-chevron-down me-1" aria-hidden="true"></i>Ver resultados</span>
+        <span class="lab-toggle-open"><i class="bi bi-chevron-up me-1" aria-hidden="true"></i>Ocultar resultados</span>
+    </button>
+</div>
+{% endif %}
+<div{% if event.lab_collapsed %} class="collapse{% if event.lab_horizontal %} lab-horizontal-collapse{% endif %}" id="lab-items-{{ event.pk }}"{% endif %}>
+    {% if event.lab_horizontal_text %}
+    <p class="lab-horizontal-text mb-2" style="white-space: pre-wrap;">{{ event.lab_horizontal_text }}</p>
+    {% endif %}
+    {% for fb in event.lab_fallback_exams %}
+    <div class="mb-2">
+        <div class="small fw-semibold">{{ fb.exam_name }}</div>
+        {% if fb.report_text %}
+        <pre class="border rounded p-2 bg-light mb-1 small" style="white-space: pre-wrap;">{{ fb.report_text }}</pre>
+        {% endif %}
+        {% if fb.notes %}
+        <div class="small text-muted"><strong>Observações:</strong> <span style="white-space: pre-wrap;">{{ fb.notes }}</span></div>
+        {% endif %}
+    </div>
+    {% endfor %}
+    {% for note in event.lab_notes %}
+    <div class="small text-muted mb-1"><strong>Observações ({{ note.exam_name }}):</strong> <span style="white-space: pre-wrap;">{{ note.text }}</span></div>
+    {% endfor %}
+</div>
+{% else %}
+{% with exam=event.lab_single_exam %}
+{% if exam %}
+<p class="fw-semibold mb-1">{{ exam.current_name }}</p>
+{% if exam.reported_by %}
+<p class="small text-muted mb-2 lab-reported-by"><i class="bi bi-person-badge me-1" aria-hidden="true"></i>Laudado por: {{ exam.reported_by }}</p>
+{% endif %}
+{% if exam.diagnostic_impression %}
+<div class="alert alert-info py-2 px-3 mb-2 lab-diagnostic-impression">
+    <div class="small fw-semibold mb-1">Impressão diagnóstica</div>
+    <div class="small" style="white-space: pre-wrap;">{{ exam.diagnostic_impression }}</div>
+</div>
+{% endif %}
+{% if exam.notes %}
+<div class="small text-muted mb-2 lab-exam-notes"><strong>Observações:</strong> <span style="white-space: pre-wrap;">{{ exam.notes }}</span></div>
+{% endif %}
+{% if exam.report_text %}
+<div class="mb-2">
+    <button type="button"
+            class="btn btn-outline-secondary btn-sm lab-collapse-toggle"
+            data-bs-toggle="collapse"
+            data-bs-target="#lab-report-{{ event.pk }}"
+            aria-expanded="false"
+            aria-controls="lab-report-{{ event.pk }}">
+        <span class="lab-toggle-closed"><i class="bi bi-chevron-down me-1" aria-hidden="true"></i>Ver laudo completo</span>
+        <span class="lab-toggle-open"><i class="bi bi-chevron-up me-1" aria-hidden="true"></i>Ocultar laudo completo</span>
+    </button>
+    <div class="collapse mt-2" id="lab-report-{{ event.pk }}">
+        <pre class="border rounded p-2 bg-light mb-0 small" style="white-space: pre-wrap;">{{ exam.report_text }}</pre>
+    </div>
+</div>
+{% endif %}
+{% endif %}
+{% endwith %}
+{% endif %}
+{% else %}
 <p class="mb-1">Importado automaticamente pelo sistema</p>
 {% if event.lab_collapsed %}
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
@@ -59,6 +149,7 @@ legacy type-4 events without the subclass render escaped, without links.
     {% endfor %}
     {% endif %}
 </div>
+{% endif %}
 {% if event.lab_release.last_content_update_at %}
 <p class="mb-2">
     <span class="badge bg-info text-dark">Atualizado em {{ event.lab_release.last_content_update_at|date:"d/m/Y H:i" }}</span>
@@ -74,7 +165,7 @@ legacy type-4 events without the subclass render escaped, without links.
 <div class="d-flex flex-column">
     <small class="text-muted">
         <i class="bi bi-person me-1" aria-hidden="true"></i>
-        Criado por <span class="event-creator">Sistema — Laboratório</span>
+        Criado por <span class="event-creator">Sistema — {{ event.lab_release.get_category_display }}</span>
     </small>
 </div>
 {% else %}

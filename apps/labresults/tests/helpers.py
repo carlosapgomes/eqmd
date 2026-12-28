@@ -13,6 +13,7 @@ from apps.labresults.contracts import HttpResponse
 from apps.patients.models import Patient, PatientAdmission, PatientRecordNumber
 
 RELEASED_AT = timezone.now().replace(microsecond=0) - timedelta(days=1)
+_UNSET: Any = object()
 
 
 def make_user(
@@ -214,6 +215,134 @@ def make_revision_payload(
         "observed_at": obs,
         "published_at": pub,
         **extra,
+    }
+
+
+def make_analyte_payload(
+    *,
+    section: str | None = "ERITROGRAMA",
+    name: str = "Hemoglobina",
+    short_name: str = "Hb",
+    value_text: str = "12,4",
+    unit: str | None = "g/dL",
+    reference_range: str | None = "13,0 - 17,0",
+    group: str = "hemograma",
+    order: int = 1,
+) -> dict[str, Any]:
+    """Build a valid pol-v1 analyte JSON dict."""
+    return {
+        "section": section,
+        "name": name,
+        "short_name": short_name,
+        "value_text": value_text,
+        "unit": unit,
+        "reference_range": reference_range,
+        "group": group,
+        "order": order,
+    }
+
+
+def make_pol_revision_payload(
+    *,
+    record: str,
+    exam_name: str = "HEMOGRAMA COMPLETO",
+    released_at: datetime = RELEASED_AT,
+    revision: int = 1,
+    result_id: uuid.UUID | None = None,
+    admission_id: uuid.UUID | None = None,
+    category: str = "laboratory",
+    modality: str | None = None,
+    source_key: str = "90001001_6",
+    solicitation_id: str = "90001001",
+    item_seq: int = 6,
+    service_unit: str = "BANCADA HEMATOLOGIA",
+    material: str | None = "SANGUE",
+    status: str = "LI",
+    origin: str | None = "Internação",
+    order_date: Any = _UNSET,
+    received_at: datetime | None = None,
+    released_at_precision: str = "minute",
+    analytes: Any = _UNSET,
+    report_text: str = "HEMOGRAM COMPLETO ...",
+    diagnostic_impression: str | None = None,
+    notes: str | None = None,
+    reported_by: str | None = "BIOQUIMICA EXEMPLO - CRF: 0000",
+    content_hash: Any = _UNSET,
+    published_at: datetime | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build a valid pol-v1 RevisionPayload JSON dict matching hgproxy OpenAPI."""
+    obs = released_at.astimezone(UTC).isoformat()
+    pub = (published_at or released_at).astimezone(UTC).isoformat()
+    default_analytes = [make_analyte_payload()] if category == "laboratory" else []
+    return {
+        "id": str(result_id or uuid.uuid4()),
+        "revision": revision,
+        "record": record,
+        "admission_id": str(admission_id or uuid.uuid4()),
+        "identity_mode": "pol-v1",
+        "source_key": source_key,
+        "solicitation_id": solicitation_id,
+        "item_seq": item_seq,
+        "category": category,
+        "modality": modality,
+        "exam_name": exam_name,
+        "service_unit": service_unit,
+        "material": material,
+        "status": status,
+        "origin": origin,
+        "order_date": (
+            released_at.astimezone(UTC).date().isoformat()
+            if order_date is _UNSET
+            else order_date
+        ),
+        "received_at": (
+            received_at.astimezone(UTC).isoformat() if received_at is not None else None
+        ),
+        "released_at": obs,
+        "released_at_precision": released_at_precision,
+        "first_observed_at": obs,
+        "observed_at": obs,
+        "published_at": pub,
+        "analytes": default_analytes if analytes is _UNSET else analytes,
+        "report_text": report_text,
+        "diagnostic_impression": diagnostic_impression,
+        "notes": notes,
+        "reported_by": reported_by,
+        "content_hash": ("a" * 64) if content_hash is _UNSET else content_hash,
+        **extra,
+    }
+
+
+def make_pol_feed_change(
+    *,
+    record: str,
+    sequence: int,
+    change_type: str,
+    released_at: datetime = RELEASED_AT,
+    revision: int = 1,
+    result_id: uuid.UUID | None = None,
+    published_at: datetime | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build a valid pol-v1 ChangeEvent JSON dict."""
+    rid = result_id or uuid.uuid4()
+    pub = published_at or released_at
+    return {
+        "id": str(uuid.uuid4()),
+        "sequence": sequence,
+        "change_type": change_type,
+        "result_id": str(rid),
+        "revision": revision,
+        "published_at": pub.astimezone(UTC).isoformat(),
+        "result": make_pol_revision_payload(
+            record=record,
+            released_at=released_at,
+            revision=revision,
+            result_id=rid,
+            published_at=pub,
+            **extra,
+        ),
     }
 
 
