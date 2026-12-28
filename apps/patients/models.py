@@ -1360,7 +1360,7 @@ class Patient(SoftDeleteModel):
         # Update status based on current admission
         if current_admission:
             self.status = self.Status.INPATIENT
-        elif self.status != self.Status.DISCHARGED:
+        elif self.status not in (self.Status.DISCHARGED, self.Status.DECEASED):
             self.status = self.Status.OUTPATIENT
 
     def is_currently_admitted(self):
@@ -1520,6 +1520,11 @@ class Patient(SoftDeleteModel):
             logger.error("discharge_patient: No current admission found")
             raise ValidationError("Paciente não está internado")
 
+        if discharge_datetime < current_admission.admission_datetime:
+            raise ValidationError(
+                "Data de alta não pode ser anterior à data de admissão"
+            )
+
         logger.info("discharge_patient: Updating admission record")
         # Update admission record
         current_admission.discharge_datetime = discharge_datetime
@@ -1539,7 +1544,11 @@ class Patient(SoftDeleteModel):
             "discharge_patient: Updating patient status and denormalized fields"
         )
         # Update patient status and denormalized fields
-        self.status = self.Status.OUTPATIENT
+        self.status = (
+            self.Status.DECEASED
+            if discharge_type == PatientAdmission.DischargeType.DEATH
+            else self.Status.OUTPATIENT
+        )
         self.current_admission_id = None
         self.last_discharge_date = (
             discharge_datetime.date()

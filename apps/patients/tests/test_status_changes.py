@@ -203,9 +203,14 @@ class StatusChangeViewTests(TestCase):
         )
 
     def test_declare_death_view_success(self):
-        """Test declaring death changes status to deceased"""
+        """Test declaring death changes status to deceased and clears location"""
+        self.patient.status = Patient.Status.EMERGENCY
+        self.patient.ward = self.ward
+        self.patient.bed = "ER-01"
+        self.patient.save()
+
         url = reverse("apps.patients:declare_death", kwargs={"pk": self.patient.pk})
-        death_time = timezone.now()
+        death_time = timezone.localtime(timezone.now())
         response = self.client.post(
             url,
             {
@@ -216,15 +221,55 @@ class StatusChangeViewTests(TestCase):
 
         self.assertEqual(response.status_code, 302)  # Redirect after success
 
-        # Check patient status changed
+        # Check patient status changed and location/admission cleared
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.status, Patient.Status.DECEASED)
         self.assertEqual(self.patient.bed, "")  # Bed should be cleared
+        self.assertIsNone(self.patient.ward)
+        self.assertIsNone(self.patient.current_admission_id)
+        self.assertEqual(self.patient.updated_by, self.user)
+
+    def test_declare_death_view_closes_active_admission(self):
+        """Test declaring death with active admission discharges and closes it"""
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=1),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+            ward=self.ward,
+        )
+
+        url = reverse("apps.patients:declare_death", kwargs={"pk": self.patient.pk})
+        death_time = timezone.localtime(timezone.now())
+        response = self.client.post(
+            url,
+            {
+                "death_time": death_time.strftime("%Y-%m-%dT%H:%M"),
+                "reason": "Heart failure",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+
+        self.patient.refresh_from_db()
+        admission.refresh_from_db()
+        self.assertFalse(admission.is_active)
+        self.assertEqual(admission.discharge_type, PatientAdmission.DischargeType.DEATH)
+        self.assertEqual(admission.discharged_by, self.user)
+        self.assertEqual(admission.discharge_diagnosis, "Heart failure")
+        self.assertEqual(admission.final_bed, "A101")
+        self.assertIsNotNone(admission.discharge_datetime)
+        self.assertEqual(self.patient.status, Patient.Status.DECEASED)
+        self.assertEqual(self.patient.bed, "")
+        self.assertIsNone(self.patient.ward)
+        self.assertIsNone(self.patient.current_admission_id)
+        self.assertTrue(DischargeEvent.objects.filter(admission=admission).exists())
 
     def test_set_outpatient_view_success(self):
-        """Test setting patient to outpatient status"""
-        # First admit the patient
-        self.patient.status = Patient.Status.INPATIENT
+        """Test setting patient to outpatient status clears location without active admission"""
+        self.patient.status = Patient.Status.EMERGENCY
+        self.patient.ward = self.ward
+        self.patient.bed = "ER-01"
         self.patient.save()
 
         url = reverse("apps.patients:set_outpatient", kwargs={"pk": self.patient.pk})
@@ -239,10 +284,51 @@ class StatusChangeViewTests(TestCase):
 
         self.assertEqual(response.status_code, 302)  # Redirect after success
 
-        # Check patient status changed
+        # Check patient status changed and location/admission cleared
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.status, Patient.Status.OUTPATIENT)
         self.assertEqual(self.patient.bed, "")  # Bed should be cleared
+        self.assertIsNone(self.patient.ward)
+        self.assertIsNone(self.patient.current_admission_id)
+        self.assertEqual(self.patient.updated_by, self.user)
+
+    def test_set_outpatient_view_closes_active_admission(self):
+        """Test setting outpatient with active admission discharges and closes it"""
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=1),
+            admission_type=PatientAdmission.AdmissionType.SCHEDULED,
+            user=self.user,
+            initial_bed="B202",
+            ward=self.ward,
+        )
+
+        url = reverse("apps.patients:set_outpatient", kwargs={"pk": self.patient.pk})
+        response = self.client.post(
+            url,
+            {
+                "follow_up_date": "2023-02-01",
+                "follow_up_notes": "Return in 2 weeks",
+                "reason": "Stable for outpatient care",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+
+        self.patient.refresh_from_db()
+        admission.refresh_from_db()
+        self.assertFalse(admission.is_active)
+        self.assertEqual(
+            admission.discharge_type, PatientAdmission.DischargeType.ADMINISTRATIVE
+        )
+        self.assertEqual(admission.discharged_by, self.user)
+        self.assertEqual(admission.discharge_diagnosis, "Stable for outpatient care")
+        self.assertEqual(admission.final_bed, "B202")
+        self.assertIsNotNone(admission.discharge_datetime)
+        self.assertEqual(self.patient.status, Patient.Status.OUTPATIENT)
+        self.assertEqual(self.patient.bed, "")
+        self.assertIsNone(self.patient.ward)
+        self.assertIsNone(self.patient.current_admission_id)
+        self.assertTrue(DischargeEvent.objects.filter(admission=admission).exists())
 
     def test_status_change_requires_login(self):
         """Test that status change views require authentication"""
@@ -430,6 +516,39 @@ class StatusChangeViewTests(TestCase):
         self.assertEqual(admission.updated_by, editor_doctor)
         self.assertEqual(discharge_event.created_by, discharging_doctor)
         self.assertEqual(discharge_event.updated_by, editor_doctor)
+
+    def test_declare_death_before_admission_returns_error_without_500(self):
+        """DeclareDeathView rejects death_time < admission_datetime cleanly via ValidationError."""
+        admission_dt = timezone.now() - timedelta(hours=2)
+        admission = self.patient.admit_patient(
+            admission_datetime=admission_dt,
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            ward=self.ward,
+            initial_bed="A101",
+        )
+
+        from django.contrib.messages import get_messages
+
+        url = reverse("apps.patients:declare_death", kwargs={"pk": self.patient.pk})
+        death_time = timezone.localtime(admission_dt - timedelta(hours=1))
+        response = self.client.post(
+            url,
+            {
+                "death_time": death_time.strftime("%Y-%m-%dT%H:%M"),
+                "reason": "Timestamp earlier than admission",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        messages = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertTrue(
+            any("anterior" in msg.lower() or "erro" in msg.lower() for msg in messages)
+        )
+        self.patient.refresh_from_db()
+        admission.refresh_from_db()
+        self.assertTrue(admission.is_active)
+        self.assertEqual(self.patient.status, Patient.Status.INPATIENT)
 
 
 class StatusChangeEventTests(TestCase):

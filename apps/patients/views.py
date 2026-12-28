@@ -9,6 +9,7 @@ from django.contrib.auth.mixins import (
     UserPassesTestMixin,
 )
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from django.db.models import (
     Case,
     DurationField,
@@ -1312,6 +1313,38 @@ class PatientStatusChangeView(LoginRequiredMixin, View):
         """Override in subclasses"""
         raise NotImplementedError
 
+    def _close_admission_or_set_status(
+        self,
+        request,
+        patient,
+        *,
+        target_status,
+        discharge_datetime,
+        discharge_type,
+        reason="",
+    ):
+        """Close active admission or update status and clear inpatient fields."""
+        with transaction.atomic():
+            if current_admission := patient.get_current_admission():
+                patient.discharge_patient(
+                    discharge_datetime=discharge_datetime,
+                    discharge_type=discharge_type,
+                    user=request.user,
+                    final_bed=(
+                        patient.bed
+                        or current_admission.final_bed
+                        or current_admission.initial_bed
+                    ),
+                    discharge_diagnosis=reason,
+                )
+            else:
+                patient.status = target_status
+                patient.bed = ""
+                patient.ward = None
+                patient.current_admission_id = None
+                patient.updated_by = request.user
+                patient.save()
+
 
 class AdmitPatientView(PatientStatusChangeView):
     """Change patient status to inpatient"""
@@ -1480,11 +1513,14 @@ class DeclareDeathView(PatientStatusChangeView):
 
         if form.is_valid():
             try:
-                # Update patient status for death
-                patient.status = Patient.Status.DECEASED
-                patient.bed = ""
-                patient.updated_by = request.user
-                patient.save()
+                self._close_admission_or_set_status(
+                    request,
+                    patient,
+                    target_status=Patient.Status.DECEASED,
+                    discharge_datetime=form.cleaned_data["death_time"],
+                    discharge_type=PatientAdmission.DischargeType.DEATH,
+                    reason=form.cleaned_data.get("reason", ""),
+                )
 
                 messages.success(request, f"Óbito de {patient.name} foi declarado.")
             except ValidationError as e:
@@ -1503,11 +1539,14 @@ class SetOutpatientView(PatientStatusChangeView):
 
         if form.is_valid():
             try:
-                # Update patient status for outpatient care
-                patient.status = Patient.Status.OUTPATIENT
-                patient.bed = ""
-                patient.updated_by = request.user
-                patient.save()
+                self._close_admission_or_set_status(
+                    request,
+                    patient,
+                    target_status=Patient.Status.OUTPATIENT,
+                    discharge_datetime=timezone.now(),
+                    discharge_type=PatientAdmission.DischargeType.ADMINISTRATIVE,
+                    reason=form.cleaned_data.get("reason", ""),
+                )
 
                 messages.success(
                     request,

@@ -407,3 +407,70 @@ class PatientBusinessLogicTests(TestCase):
         admission.refresh_from_db()
         self.assertEqual(admission.discharged_by, second_discharger)
         self.assertEqual(admission.created_by, self.user)
+
+    def test_discharge_patient_death_sets_deceased_status(self):
+        """Discharging with DischargeType.DEATH sets patient status to DECEASED."""
+        admission = self.patient.admit_patient(
+            admission_datetime=timezone.now() - timedelta(days=1),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+        )
+
+        self.patient.discharge_patient(
+            discharge_datetime=timezone.now(),
+            discharge_type=PatientAdmission.DischargeType.DEATH,
+            user=self.user,
+            final_bed="A101",
+            discharge_diagnosis="Respiratory failure",
+        )
+
+        self.patient.refresh_from_db()
+        admission.refresh_from_db()
+        self.assertFalse(admission.is_active)
+        self.assertEqual(self.patient.status, Patient.Status.DECEASED)
+        self.assertIsNone(self.patient.current_admission_id)
+        self.assertEqual(self.patient.bed, "")
+        self.assertIsNone(self.patient.ward)
+
+    def test_update_denormalized_fields_preserves_deceased_and_discharged_status(self):
+        """update_denormalized_fields preserves DECEASED and DISCHARGED without active admission."""
+        self.patient.status = Patient.Status.DECEASED
+        self.patient.save(update_fields=["status", "updated_at"])
+
+        self.patient.update_denormalized_fields()
+        self.assertEqual(self.patient.status, Patient.Status.DECEASED)
+
+        self.patient.status = Patient.Status.DISCHARGED
+        self.patient.save(update_fields=["status", "updated_at"])
+
+        self.patient.update_denormalized_fields()
+        self.assertEqual(self.patient.status, Patient.Status.DISCHARGED)
+
+        self.patient.status = Patient.Status.OUTPATIENT
+        self.patient.save(update_fields=["status", "updated_at"])
+
+        self.patient.update_denormalized_fields()
+        self.assertEqual(self.patient.status, Patient.Status.OUTPATIENT)
+
+    def test_discharge_patient_before_admission_raises_validation_error(self):
+        """Discharging before admission_datetime raises ValidationError and keeps admission active."""
+        admission_dt = timezone.now()
+        admission = self.patient.admit_patient(
+            admission_datetime=admission_dt,
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            user=self.user,
+            initial_bed="A101",
+        )
+
+        with self.assertRaises(ValidationError):
+            self.patient.discharge_patient(
+                discharge_datetime=admission_dt - timedelta(hours=1),
+                discharge_type=PatientAdmission.DischargeType.DEATH,
+                user=self.user,
+            )
+
+        self.patient.refresh_from_db()
+        admission.refresh_from_db()
+        self.assertTrue(admission.is_active)
+        self.assertEqual(self.patient.status, Patient.Status.INPATIENT)

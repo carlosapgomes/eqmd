@@ -248,7 +248,11 @@ def update_patient_admission_status(sender, instance, created, **kwargs):
     else:
         # Patient is being discharged
         updates = {
-            "status": Patient.Status.OUTPATIENT,
+            "status": (
+                Patient.Status.DECEASED
+                if instance.discharge_type == PatientAdmission.DischargeType.DEATH
+                else Patient.Status.OUTPATIENT
+            ),
             "current_admission_id": None,
             "last_discharge_date": instance.discharge_datetime.date()
             if instance.discharge_datetime

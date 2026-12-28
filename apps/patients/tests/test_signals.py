@@ -222,6 +222,30 @@ class SignalTests(TestCase):
         self.assertEqual(self.patient.bed, "")
         self.assertIsNone(self.patient.ward)
 
+    def test_death_discharge_updates_patient_status_to_deceased(self):
+        """Test that discharge with DEATH type updates patient status to DECEASED via signal"""
+        admission = PatientAdmission.objects.create(
+            patient=self.patient,
+            admission_datetime=timezone.now() - timedelta(hours=2),
+            admission_type=PatientAdmission.AdmissionType.EMERGENCY,
+            initial_bed="A101",
+            created_by=self.user,
+            updated_by=self.user,
+        )
+
+        self.patient.refresh_from_db()
+        self.assertEqual(self.patient.status, Patient.Status.INPATIENT)
+
+        admission.discharge_datetime = timezone.now()
+        admission.discharge_type = PatientAdmission.DischargeType.DEATH
+        admission.save()
+
+        self.patient.refresh_from_db()
+        self.assertEqual(self.patient.status, Patient.Status.DECEASED)
+        self.assertIsNone(self.patient.current_admission_id)
+        self.assertEqual(self.patient.bed, "")
+        self.assertIsNone(self.patient.ward)
+
     def test_admission_denormalized_fields_calculation(self):
         """Test that admission denormalized fields are calculated correctly"""
         # Create multiple admissions
