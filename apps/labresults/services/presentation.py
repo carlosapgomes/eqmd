@@ -422,17 +422,12 @@ def _render_pol_release_lines(
     if effective_category == "laboratory":
         horizontal = render_pol_horizontal_line(ordered)
         if horizontal:
-            lines.append(horizontal)
+            return [header, horizontal]
         for item in ordered:
-            if not item.analytes:
-                lines.append(f"[{item.current_name}]")
-                fallback_text = _pol_fallback_text(item)
-                if fallback_text:
-                    lines.append(fallback_text)
-                if item.notes:
-                    lines.append(f"Observações: {item.notes}")
-            elif item.notes:
-                lines.append(f"Observações ({item.current_name}): {item.notes}")
+            lines.append(f"[{item.current_name}]")
+            fallback_text = _pol_fallback_text(item)
+            if fallback_text:
+                lines.append(fallback_text)
         return lines
 
     for item in ordered:
@@ -685,29 +680,25 @@ def _attach_pol_lab_event(
     if category == "laboratory":
         analytes = collect_pol_lab_analytes(ordered)
         horizontal_text = _format_analyte_sequence(analytes)
-        fallback_exams = [
-            PolExamFallback(
-                exam_name=item.current_name,
-                report_text=_pol_fallback_text(item),
-                notes=item.notes,
-            )
-            for item in ordered
-            if not item.analytes
-        ]
-        notes = [
-            PolExamNote(exam_name=item.current_name, text=item.notes)
-            for item in ordered
-            if item.analytes and item.notes
-        ]
         event.lab_horizontal = bool(horizontal_text)
         event.lab_horizontal_text = horizontal_text
-        event.lab_fallback_exams = fallback_exams
-        event.lab_notes = notes
+        event.lab_notes = []
         event.lab_single_exam = None
         if horizontal_text:
+            event.lab_fallback_exams = []
             event.lab_collapsed = len(horizontal_text) > CARD_HORIZONTAL_CHAR_LIMIT
             event.lab_summary = _count_summary(len(analytes))
         else:
+            fallback_exams = [
+                PolExamFallback(
+                    exam_name=item.current_name,
+                    report_text=_pol_fallback_text(item),
+                    notes=None,
+                )
+                for item in ordered
+                if not item.analytes
+            ]
+            event.lab_fallback_exams = fallback_exams
             total_chars = sum(len(fb.report_text) for fb in fallback_exams)
             event.lab_collapsed = total_chars > CARD_HORIZONTAL_CHAR_LIMIT
             event.lab_summary = _count_summary(len(fallback_exams), "exame", "exames")

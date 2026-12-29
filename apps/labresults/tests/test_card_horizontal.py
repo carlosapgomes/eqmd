@@ -413,17 +413,25 @@ class PolV1HybridCardTests(TestCase):
 
         self.assertIn("Laboratório", card)
         self.assertIn("Hb: 12,4 g/dL;", card)
-        self.assertIn("UROCULTURA", card)
-        self.assertIn("&lt;b&gt;Cultura&lt;/b&gt; negativa após 48h.", card)
+        self.assertNotIn("UROCULTURA", card)
+        self.assertNotIn("Amostra sem hemólise.", card)
+        self.assertNotIn("Sem crescimento.", card)
         self.assertNotIn("<b>Cultura</b>", card)
-        self.assertIn("Amostra sem hemólise.", card)
-        self.assertIn("Sem crescimento.", card)
 
         detail_html = self.client.get(
             reverse("labresults:release_detail", kwargs={"pk": event_pk})
         ).content.decode()
+        self.assertIn("UROCULTURA", detail_html)
+        self.assertIn("&lt;b&gt;Cultura&lt;/b&gt; negativa após 48h.", detail_html)
+        self.assertNotIn("<b>Cultura</b>", detail_html)
+        self.assertIn("Amostra sem hemólise.", detail_html)
+        self.assertIn("Sem crescimento.", detail_html)
+
         card_match = re.search(r'data-content="([^"]*)"', card)
         detail_match = re.search(r'data-content="([^"]*)"', detail_html)
         assert card_match is not None and detail_match is not None
-        self.assertEqual(unescape(card_match.group(1)), unescape(detail_match.group(1)))
-        self.assertEqual(unescape(card_match.group(1)), build_copy_text(release))
+        copied = unescape(card_match.group(1))
+        self.assertEqual(copied, unescape(detail_match.group(1)))
+        self.assertEqual(copied, build_copy_text(release))
+        self.assertEqual(len(copied.splitlines()), 2)
+        self.assertEqual(copied.splitlines()[1], "Hb: 12,4 g/dL;")

@@ -534,8 +534,8 @@ class PolV1PresentationTests(TestCase):
 
         copy_text = build_copy_text(pol_release)
         self.assertIn("Hb: 12,4 g/dL;", copy_text)
-        self.assertIn("[Sódio]", copy_text)
-        self.assertIn('<script>alert("leg")</script> 139 mEq/L', copy_text)
+        self.assertNotIn("[Sódio]", copy_text)
+        self.assertEqual(len(copy_text.splitlines()), 2)
 
         self.client.force_login(self.doctor)
         timeline_html = self.client.get(
@@ -548,10 +548,7 @@ class PolV1PresentationTests(TestCase):
             card_start : timeline_html.index("</article>", card_start)
         ]
         self.assertIn("Hb: 12,4 g/dL;", card_html)
-        self.assertIn("Sódio", card_html)
-        self.assertIn(
-            "&lt;script&gt;alert(&quot;leg&quot;)&lt;/script&gt; 139 mEq/L", card_html
-        )
+        self.assertNotIn("Sódio", card_html)
         self.assertNotIn('<script>alert("leg")', card_html)
 
         detail_html = self.client.get(

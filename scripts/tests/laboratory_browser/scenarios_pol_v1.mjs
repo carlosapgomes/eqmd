@@ -107,16 +107,11 @@ export function buildExpectedPolV1LabCopyText(headerLocal, exams) {
   const lines = [`Laboratório — ${headerLocal}`];
   if (combined.length > 0) {
     lines.push(`${combined.map((row) => formatAnalyte(row.analyte)).join("; ")};`);
+    return lines.join("\n");
   }
   for (const exam of ordered) {
-    const analytes = exam.analytes || [];
-    if (analytes.length === 0) {
-      lines.push(`[${exam.exam_name}]`);
-      if (exam.report_text) lines.push(exam.report_text);
-      if (exam.notes) lines.push(`Observações: ${exam.notes}`);
-    } else if (exam.notes) {
-      lines.push(`Observações (${exam.exam_name}): ${exam.notes}`);
-    }
+    lines.push(`[${exam.exam_name}]`);
+    if (exam.report_text) lines.push(exam.report_text);
   }
   return lines.join("\n");
 }

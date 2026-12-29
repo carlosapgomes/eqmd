@@ -276,10 +276,6 @@ test("buildExpectedPolV1LabCopyText formats hybrid 9-group line and fallback blo
     [
       "Laboratório — 29/11/2026",
       "Hb: 12,8 g/dL; Na: 138 mEq/L; PCR: 12;",
-      "Observações (HEMOGRAMA): Sem hemólise",
-      "[HEMOCULTURA]",
-      "Cultura negativa",
-      "Observações: Reavaliar",
     ].join("\n")
   );
 });
