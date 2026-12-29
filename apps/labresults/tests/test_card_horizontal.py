@@ -460,7 +460,7 @@ class PolV1HybridCardTests(TestCase):
                 self._pol_lab_item(
                     exam_name,
                     [],
-                    service_unit="BANCADA MICROBIOLOGIA - HGRS",
+                    service_unit="BANCADA BACTERIOLOGIA - HGRS",
                     report_text=long_report,
                 )
             ],

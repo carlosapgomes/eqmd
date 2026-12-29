@@ -180,10 +180,13 @@ def format_release_datetime_attr(moment: datetime, precision: str = "minute") ->
     return moment.isoformat()
 
 
+_MICROBIOLOGY_UNIT_MARKERS = ("microbiolog", "bacteriolog", "micolog")
+
+
 def _is_microbiology_item(item: LaboratoryResult) -> bool:
     """Return True when the item's service unit belongs to microbiology."""
-    service_unit = item.service_unit or ""
-    return "microbiolog" in service_unit.strip().lower()
+    service_unit = (item.service_unit or "").strip().lower()
+    return any(marker in service_unit for marker in _MICROBIOLOGY_UNIT_MARKERS)
 
 
 def laboratory_sublabel(
