@@ -39,6 +39,9 @@
       {% if modality_label %}
       <span class="badge bg-info-subtle text-info-emphasis align-middle ms-2 fs-6">{{ modality_label }}</span>
       {% endif %}
+      {% if lab_sublabel %}
+      <span class="badge bg-info-subtle text-info-emphasis align-middle ms-2 fs-6 lab-sublabel-badge">{{ lab_sublabel }}</span>
+      {% endif %}
     </h1>
     <div class="btn-toolbar mb-2 mb-md-0">
       <div class="btn-group me-2">
@@ -65,6 +68,9 @@
       {{ page_title }}
       {% if modality_label %}
       <span class="badge bg-info-subtle text-info-emphasis align-middle ms-2 fs-6">{{ modality_label }}</span>
+      {% endif %}
+      {% if lab_sublabel %}
+      <span class="badge bg-info-subtle text-info-emphasis align-middle ms-2 fs-6 lab-sublabel-badge">{{ lab_sublabel }}</span>
       {% endif %}
     </h1>
     <div class="mobile-action-buttons">

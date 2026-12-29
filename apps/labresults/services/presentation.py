@@ -180,6 +180,23 @@ def format_release_datetime_attr(moment: datetime, precision: str = "minute") ->
     return moment.isoformat()
 
 
+def _is_microbiology_item(item: LaboratoryResult) -> bool:
+    """Return True when the item's service unit belongs to microbiology."""
+    service_unit = item.service_unit or ""
+    return "microbiolog" in service_unit.strip().lower()
+
+
+def laboratory_sublabel(
+    items: Sequence[LaboratoryResult], category: str = "laboratory"
+) -> str | None:
+    """Return secondary laboratory badge label when all items match."""
+    if category != "laboratory" or not items:
+        return None
+    if all(_is_microbiology_item(item) for item in items):
+        return "Microbiologia"
+    return None
+
+
 def copy_header(
     released_at: datetime,
     *,
@@ -187,11 +204,15 @@ def copy_header(
     modality: str | None = None,
     precision: str = "minute",
     identity_mode: str = "natural-v1",
+    sublabel: str | None = None,
 ) -> str:
     """Format the leading plain-text copy header for a release."""
-    prefix = (
-        subtype_header(category, modality) if identity_mode == "pol-v1" else COPY_HEADER
-    )
+    if identity_mode == "pol-v1":
+        prefix = subtype_header(category, modality)
+        if category == "laboratory" and sublabel:
+            prefix = f"{prefix} — {sublabel}"
+    else:
+        prefix = COPY_HEADER
     return f"{prefix} — {format_release_instant(released_at, precision)}"
 
 
@@ -411,12 +432,14 @@ def _render_pol_release_lines(
     else:
         precision = "minute"
 
+    sublabel = laboratory_sublabel(ordered, effective_category)
     header = copy_header(
         released_at,
         category=effective_category,
         modality=modality,
         precision=precision,
         identity_mode="pol-v1",
+        sublabel=sublabel,
     )
     lines = [header]
     if effective_category == "laboratory":
@@ -633,9 +656,11 @@ def _clear_lab_event(event: Event) -> None:
     event.lab_category = "laboratory"
     event.lab_subtype_header = ""
     event.lab_modality_label = None
+    event.lab_sublabel = None
     event.lab_released_at_display = ""
     event.lab_released_at_attr = ""
     event.lab_fallback_exams = []
+    event.lab_fallback_single_title = None
     event.lab_notes = []
     event.lab_single_exam = None
 
@@ -645,6 +670,15 @@ def _count_summary(
 ) -> str:
     noun = singular if total == 1 else plural
     return f"{total} {noun}"
+
+
+def _build_fallback_summary(fallback_exams: Sequence[PolExamFallback]) -> str:
+    if len(fallback_exams) == 1:
+        return fallback_exams[0].exam_name
+    names = "; ".join(exam.exam_name for exam in fallback_exams[:2])
+    if len(fallback_exams) > 2:
+        names = f"{names} (+{len(fallback_exams) - 2})"
+    return f"{_count_summary(len(fallback_exams), 'exame', 'exames')} · {names}"
 
 
 def _build_lab_summary(total: int, groups: list[ItemGroup]) -> str:
@@ -667,8 +701,10 @@ def _attach_pol_lab_event(
     event.lab_modality_label = (
         format_modality(modality) if category == "imaging" else None
     )
+    event.lab_sublabel = laboratory_sublabel(ordered, category)
     event.lab_items = ordered
     event.lab_groups = []
+    event.lab_fallback_single_title = None
     event.lab_copy_text = "\n".join(
         render_release_lines(
             ordered,
@@ -699,9 +735,11 @@ def _attach_pol_lab_event(
                 if not item.analytes
             ]
             event.lab_fallback_exams = fallback_exams
+            if len(fallback_exams) == 1:
+                event.lab_fallback_single_title = fallback_exams[0].exam_name
             total_chars = sum(len(fb.report_text) for fb in fallback_exams)
             event.lab_collapsed = total_chars > CARD_HORIZONTAL_CHAR_LIMIT
-            event.lab_summary = _count_summary(len(fallback_exams), "exame", "exames")
+            event.lab_summary = _build_fallback_summary(fallback_exams)
     else:
         event.lab_horizontal = False
         event.lab_horizontal_text = ""
@@ -737,7 +775,9 @@ def _attach_lab_event(
     event.lab_category = "laboratory"
     event.lab_subtype_header = ""
     event.lab_modality_label = None
+    event.lab_sublabel = None
     event.lab_fallback_exams = []
+    event.lab_fallback_single_title = None
     event.lab_notes = []
     event.lab_single_exam = None
     event.lab_groups = groups

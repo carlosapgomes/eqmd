@@ -435,3 +435,206 @@ class PolV1HybridCardTests(TestCase):
         self.assertEqual(copied, build_copy_text(release))
         self.assertEqual(len(copied.splitlines()), 2)
         self.assertEqual(copied.splitlines()[1], "Hb: 12,4 g/dL;")
+
+    def _card_and_detail(self, release: LaboratoryRelease) -> tuple[str, str, int]:
+        self.client.force_login(self.doctor)
+        event_pk = LaboratoryReleaseEvent.objects.get(release=release).pk
+        timeline_html = self.client.get(
+            reverse(TIMELINE_URL, kwargs={"patient_id": self.patient.pk})
+        ).content.decode()
+        start = timeline_html.index(f'aria-labelledby="event-{event_pk}-title"')
+        card = timeline_html[start : timeline_html.index("</article>", start)]
+        detail_html = self.client.get(
+            reverse("labresults:release_detail", kwargs={"pk": event_pk})
+        ).content.decode()
+        return card, detail_html, event_pk
+
+    def test_pol_v1_microbiology_single_fallback_badge_title_and_copy(self) -> None:
+        moment = RELEASED_AT.replace(second=0, microsecond=0)
+        long_report = "Pseudomonas aeruginosa sensível a Meropenem. " * 4
+        exam_name = "TSA CULTURA ISOLADO 1(FRAGMENTO DE TENDAO)"
+        release = materialize_release(
+            self.patient,
+            moment,
+            [
+                self._pol_lab_item(
+                    exam_name,
+                    [],
+                    service_unit="BANCADA MICROBIOLOGIA - HGRS",
+                    report_text=long_report,
+                )
+            ],
+        )
+        card, detail_html, event_pk = self._card_and_detail(release)
+        collapse_marker = f'<div class="collapse" id="lab-items-{event_pk}">'
+        collapse_start = card.index(collapse_marker)
+
+        self.assertIn("lab-subtype-header", card)
+        self.assertIn(">Laboratório</span>", card)
+        self.assertIn("lab-sublabel-badge", card)
+        self.assertIn(">Microbiologia</span>", card)
+        self.assertNotIn("lab-modality-badge", card)
+        self.assertIn(exam_name, card[:collapse_start])
+        self.assertNotIn(exam_name, card[collapse_start:])
+        self.assertIn(f'<span class="fw-semibold">{exam_name}</span>', card)
+
+        self.assertIn("lab-sublabel-badge", detail_html)
+        self.assertIn(">Microbiologia</span>", detail_html)
+
+        expected_header = "Laboratório — Microbiologia — " + timezone.localtime(
+            moment
+        ).strftime("%d/%m/%Y %H:%M")
+        card_match = re.search(r'data-content="([^"]*)"', card)
+        detail_match = re.search(r'data-content="([^"]*)"', detail_html)
+        assert card_match is not None and detail_match is not None
+        self.assertEqual(unescape(card_match.group(1)).splitlines()[0], expected_header)
+        self.assertEqual(
+            unescape(detail_match.group(1)).splitlines()[0], expected_header
+        )
+        self.assertEqual(build_copy_text(release).splitlines()[0], expected_header)
+
+    def test_pol_v1_non_microbiology_single_fallback_has_no_badge(self) -> None:
+        moment = RELEASED_AT.replace(second=0, microsecond=0)
+        long_report = "Resultado descritivo sem analitos estruturados. " * 4
+        exam_name = "ELETROFORESE DE PROTEINAS"
+        release = materialize_release(
+            self.patient,
+            moment,
+            [
+                self._pol_lab_item(
+                    exam_name,
+                    [],
+                    service_unit="BANCADA BIOQUIMICA",
+                    report_text=long_report,
+                )
+            ],
+        )
+        card, detail_html, event_pk = self._card_and_detail(release)
+        collapse_start = card.index(f'<div class="collapse" id="lab-items-{event_pk}">')
+
+        self.assertNotIn("lab-sublabel-badge", card)
+        self.assertNotIn("Microbiologia", card)
+        self.assertNotIn("lab-sublabel-badge", detail_html)
+        self.assertIn(exam_name, card[:collapse_start])
+        self.assertNotIn(exam_name, card[collapse_start:])
+
+        expected_header = "Laboratório — " + timezone.localtime(moment).strftime(
+            "%d/%m/%Y %H:%M"
+        )
+        self.assertEqual(build_copy_text(release).splitlines()[0], expected_header)
+
+    def test_pol_v1_multiple_fallback_exams_summary_and_inner_titles(self) -> None:
+        long_report = "Texto de laudo descritivo para colapsar o card. " * 4
+        two_release = materialize_release(
+            self.patient,
+            RELEASED_AT,
+            [
+                self._pol_lab_item(
+                    "CULTURA A",
+                    [],
+                    item_seq=1,
+                    service_unit="MICROBIOLOGIA",
+                    report_text=long_report,
+                ),
+                self._pol_lab_item(
+                    "CULTURA B",
+                    [],
+                    item_seq=2,
+                    service_unit="MICROBIOLOGIA",
+                    report_text=long_report,
+                ),
+            ],
+        )
+        card_two, _, pk_two = self._card_and_detail(two_release)
+        collapse_two = card_two.index(f'<div class="collapse" id="lab-items-{pk_two}">')
+        self.assertIn("2 exames · CULTURA A; CULTURA B", card_two[:collapse_two])
+        self.assertIn("CULTURA A", card_two[collapse_two:])
+        self.assertIn("CULTURA B", card_two[collapse_two:])
+
+        patient_three = make_patient(self.doctor)
+        three_release = materialize_release(
+            patient_three,
+            RELEASED_AT,
+            [
+                self._pol_lab_item("EXAME 1", [], item_seq=1, report_text=long_report),
+                self._pol_lab_item("EXAME 2", [], item_seq=2, report_text=long_report),
+                self._pol_lab_item("EXAME 3", [], item_seq=3, report_text=long_report),
+            ],
+        )
+        events = list(Event.objects.select_subclasses().filter(patient=patient_three))
+        attach_lab_presentation(events)
+        self.assertEqual(events[0].lab_summary, "3 exames · EXAME 1; EXAME 2 (+1)")
+        self.assertIsNone(events[0].lab_fallback_single_title)
+        self.client.force_login(self.doctor)
+        pk_three = LaboratoryReleaseEvent.objects.get(release=three_release).pk
+        html_three = self.client.get(
+            reverse(TIMELINE_URL, kwargs={"patient_id": patient_three.pk})
+        ).content.decode()
+        start = html_three.index(f'aria-labelledby="event-{pk_three}-title"')
+        card_three = html_three[start : html_three.index("</article>", start)]
+        collapse_three = card_three.index(
+            f'<div class="collapse" id="lab-items-{pk_three}">'
+        )
+        self.assertIn("3 exames · EXAME 1; EXAME 2 (+1)", card_three[:collapse_three])
+        for name in ("EXAME 1", "EXAME 2", "EXAME 3"):
+            self.assertIn(name, card_three[collapse_three:])
+
+    def test_pol_v1_mixed_microbiology_and_routine_release_has_no_badge(self) -> None:
+        moment = RELEASED_AT.replace(second=0, microsecond=0)
+        long_report = "Texto de laudo longo o bastante para colapsar o card. " * 4
+        release = materialize_release(
+            self.patient,
+            moment,
+            [
+                self._pol_lab_item(
+                    "HEMOCULTURA",
+                    [],
+                    item_seq=1,
+                    service_unit="BANCADA MICROBIOLOGIA",
+                    report_text=long_report,
+                ),
+                self._pol_lab_item(
+                    "OUTRO EXAME",
+                    [],
+                    item_seq=2,
+                    service_unit="BANCADA BIOQUIMICA",
+                    report_text=long_report,
+                ),
+            ],
+        )
+        card, detail_html, _ = self._card_and_detail(release)
+        self.assertNotIn("lab-sublabel-badge", card)
+        self.assertNotIn("Microbiologia", card)
+        self.assertNotIn("lab-sublabel-badge", detail_html)
+        expected_header = "Laboratório — " + timezone.localtime(moment).strftime(
+            "%d/%m/%Y %H:%M"
+        )
+        self.assertEqual(build_copy_text(release).splitlines()[0], expected_header)
+
+    def test_pol_v1_hostile_fallback_exam_name_escaped_in_card_verbatim_in_copy(
+        self,
+    ) -> None:
+        hostile_name = '<script>alert("x")</script> & CULTURA'
+        long_report = "Crescimento bacteriano em andamento. " * 5
+        release = materialize_release(
+            self.patient,
+            RELEASED_AT,
+            [
+                self._pol_lab_item(
+                    hostile_name,
+                    [],
+                    service_unit="MICROBIOLOGIA",
+                    report_text=long_report,
+                )
+            ],
+        )
+        card, _, event_pk = self._card_and_detail(release)
+        collapse_start = card.index(f'<div class="collapse" id="lab-items-{event_pk}">')
+        self.assertNotIn("<script>alert", card[:collapse_start])
+        self.assertIn(
+            "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; CULTURA",
+            card[:collapse_start],
+        )
+        card_match = re.search(r'data-content="([^"]*)"', card)
+        assert card_match is not None
+        self.assertIn(hostile_name, unescape(card_match.group(1)))

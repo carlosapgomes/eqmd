@@ -46,12 +46,15 @@ legacy type-4 events without the subclass render escaped, without links.
     {% if event.lab_modality_label %}
     <span class="badge bg-info-subtle text-info-emphasis lab-modality-badge">{{ event.lab_modality_label }}</span>
     {% endif %}
+    {% if event.lab_sublabel %}
+    <span class="badge bg-info-subtle text-info-emphasis lab-sublabel-badge">{{ event.lab_sublabel }}</span>
+    {% endif %}
     <small class="text-muted">Importado automaticamente pelo sistema</small>
 </div>
 {% if event.lab_category == "laboratory" %}
 {% if event.lab_collapsed %}
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
-    <span class="text-muted small{% if event.lab_horizontal %} lab-horizontal-summary{% endif %}">{{ event.lab_summary }}</span>
+    <span class="{% if event.lab_fallback_single_title %}fw-semibold{% else %}text-muted small{% endif %}{% if event.lab_horizontal %} lab-horizontal-summary{% endif %}">{{ event.lab_summary }}</span>
     <button type="button"
             class="btn btn-outline-secondary btn-sm lab-collapse-toggle{% if event.lab_horizontal %} lab-horizontal-toggle{% endif %}"
             data-bs-toggle="collapse"
@@ -69,7 +72,9 @@ legacy type-4 events without the subclass render escaped, without links.
     {% endif %}
     {% for fb in event.lab_fallback_exams %}
     <div class="mb-2">
+        {% if not event.lab_collapsed or not event.lab_fallback_single_title %}
         <div class="small fw-semibold">{{ fb.exam_name }}</div>
+        {% endif %}
         {% if fb.report_text %}
         <pre class="border rounded p-2 bg-light mb-1 small" style="white-space: pre-wrap;">{{ fb.report_text }}</pre>
         {% endif %}

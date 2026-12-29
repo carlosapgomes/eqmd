@@ -21,6 +21,7 @@ from apps.labresults.services.presentation import (
     format_release_instant,
     group_items,
     is_pol_v1_release,
+    laboratory_sublabel,
     pol_exam_sort_key,
     render_horizontal_line,
     render_pol_horizontal_line,
@@ -76,6 +77,7 @@ def _release_detail_context(
             "modality_label": format_modality(modality)
             if category == "imaging"
             else None,
+            "lab_sublabel": laboratory_sublabel(ordered, category),
             "released_at_display": released_at_display,
             "creator_display": creator_display,
             "pol_exams": pol_exams,
@@ -104,6 +106,7 @@ def _release_detail_context(
         "page_title": "Resultados Laboratoriais",
         "subtype_header": "",
         "modality_label": None,
+        "lab_sublabel": None,
         "released_at_display": released_at_display,
         "creator_display": creator_display,
         "pol_exams": [],
