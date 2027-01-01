@@ -3,6 +3,7 @@ Base PDF generation service with hospital letterhead template.
 """
 
 import io
+from html import escape
 
 from django.conf import settings
 from django.utils import timezone
@@ -243,9 +244,10 @@ class HospitalLetterheadGenerator:
             BytesIO buffer with PDF content
         """
         buffer = io.BytesIO()
+        normalized_title = document_title.strip() if document_title else ""
 
         # Create document with custom canvas for headers/footers
-        doc = BaseDocTemplate(buffer, pagesize=self.page_size, title=document_title)
+        doc = BaseDocTemplate(buffer, pagesize=self.page_size, title=normalized_title)
 
         # Create frame for content area (leaving space for header and footer)
         # Header space: caller can override, otherwise use default sizing
@@ -288,8 +290,10 @@ class HospitalLetterheadGenerator:
         story = []
 
         # Document title
-        if document_title:
-            story.append(Paragraph(document_title, self.styles["DocumentTitle"]))
+        if normalized_title:
+            story.append(
+                Paragraph(escape(normalized_title), self.styles["DocumentTitle"])
+            )
             # story.append(Spacer(1, 12))
             # story.append(Spacer(1, 5))
 

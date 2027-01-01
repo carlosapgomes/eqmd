@@ -5,11 +5,13 @@ Tests for PDF generation functionality.
 import io
 from unittest.mock import patch
 
+import pypdf
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import cm
 from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.platypus import BaseDocTemplate, Paragraph
 
 from apps.patients.models import Patient
 from apps.pdfgenerator.services.header_canvas import (
@@ -321,6 +323,82 @@ class PDFGeneratorTestCase(TestCase):
         pdf_buffer.seek(0)
         first_bytes = pdf_buffer.read(4)
         self.assertEqual(first_bytes, b"%PDF")
+
+    def test_generate_pdf_escapes_xml_special_characters_in_body_and_preserves_metadata(
+        self,
+    ):
+        """Special XML characters and tags in document_title render literally and stay unescaped in /Title."""
+        titles = [
+            "  Cirurgia Cabeça & Pescoço < 24h  ",
+            "  Paciente <24h & >10  ",
+            "  <b>Avaliação</b> \"urgente\" & 'controle'  ",
+        ]
+        content_elements = self.markdown_parser.parse("Conteúdo do documento.")
+
+        for raw_title in titles:
+            expected_title = raw_title.strip()
+            with self.subTest(raw_title=raw_title):
+                pdf_buffer = self.pdf_generator.generate_pdf(
+                    content_elements=content_elements,
+                    document_title=raw_title,
+                    patient_data={"name": self.patient.name},
+                    doctor_info={"name": self.user.username, "profession": "Médico"},
+                )
+
+                pdf_buffer.seek(0)
+                reader = pypdf.PdfReader(pdf_buffer)
+                page_text = reader.pages[0].extract_text() or ""
+
+                self.assertIn(expected_title, page_text)
+                self.assertEqual(reader.metadata.get("/Title"), expected_title)
+                for entity in ("&amp;", "&lt;", "&gt;", "&quot;", "&#x27;"):
+                    self.assertNotIn(entity, reader.metadata.get("/Title"))
+
+    def test_generate_pdf_omits_blank_and_whitespace_titles(self):
+        """Blank or whitespace-only document_title appends no DocumentTitle flowable and keeps /Title empty."""
+        orig_build = BaseDocTemplate.build
+        content_elements = self.markdown_parser.parse("Corpo sem título.")
+
+        def generate_with_captured_story(blank_title):
+            captured_stories = []
+
+            def capture_build(doc_self, flowables, *args, **kwargs):
+                captured_stories.append(list(flowables))
+                return orig_build(doc_self, flowables, *args, **kwargs)
+
+            with patch.object(
+                BaseDocTemplate,
+                "build",
+                autospec=True,
+                side_effect=capture_build,
+            ):
+                pdf_buffer = self.pdf_generator.generate_pdf(
+                    content_elements=content_elements,
+                    document_title=blank_title,
+                    patient_data={"name": self.patient.name},
+                    doctor_info={"name": self.user.username, "profession": "Médico"},
+                )
+            return pdf_buffer, captured_stories
+
+        for blank_title in (None, "", "   \n\t  "):
+            with self.subTest(blank_title=blank_title):
+                pdf_buffer, captured_stories = generate_with_captured_story(blank_title)
+
+                self.assertEqual(len(captured_stories), 1)
+                self.assertFalse(
+                    any(
+                        isinstance(flowable, Paragraph)
+                        and flowable.style.name == "DocumentTitle"
+                        for flowable in captured_stories[0]
+                    )
+                )
+
+                pdf_buffer.seek(0)
+                reader = pypdf.PdfReader(pdf_buffer)
+                page_text = reader.pages[0].extract_text() or ""
+                self.assertEqual(reader.metadata.get("/Title"), "")
+                self.assertIn("Corpo sem título.", page_text)
+                self.assertIn("Assinatura", page_text)
 
     def test_prescription_pdf_generation(self):
         """Test prescription-specific PDF generation"""

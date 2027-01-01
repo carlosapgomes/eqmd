@@ -1,4 +1,5 @@
 """PDF generator for reports with letterhead, page breaks, and signature section."""
+
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import PageBreak, Paragraph, Spacer
@@ -104,9 +105,7 @@ class ReportPDFGenerator(HospitalLetterheadGenerator):
             part = part.strip()
             if part:
                 doc = parse_markdown(part)
-                content_elements.extend(
-                    render_markdown_pdf_flowables(doc, self.styles)
-                )
+                content_elements.extend(render_markdown_pdf_flowables(doc, self.styles))
             if index < len(parts) - 1:
                 content_elements.append(PageBreak())
 
@@ -121,10 +120,12 @@ class ReportPDFGenerator(HospitalLetterheadGenerator):
             ),
         }
 
+        document_title = (report.title or "").strip()
+
         self._document_date = report.document_date
         return self.generate_pdf(
             content_elements=content_elements,
-            document_title="",
+            document_title=document_title,
             patient_data=patient_data,
             doctor_info=doctor_info,
         )
